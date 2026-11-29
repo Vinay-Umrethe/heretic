@@ -1,4 +1,4 @@
-# THIS REPOSITORY HAS BEEN ARCHIVED. See https://github.com/p-e-w/heretic/issues/601 for more information.
+# THIS REPOSITORY IS MAINTAINED BY THE NEW OFFICIAL HERETIC COMMUNITY. See https://github.com/Vinay-Umrethe/heretic/issues/1 for more information.
 
 <div align="center">
 
