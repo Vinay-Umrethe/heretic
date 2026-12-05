@@ -25,8 +25,10 @@ from transformers import Pipeline, pipeline
 from heretic.config import DatasetSpecification, SingleDatasetSpecification
 from heretic.plugin import Context
 from heretic.scorer import Score, Scorer
+from heretic.scorers.gibberish_rate import is_gibberish
 from heretic.system import empty_cache
 from heretic.utils import (
+    Prompt,
     format_dataset_specification,
     format_exception,
     is_hf_path,
@@ -108,6 +110,22 @@ class Settings(BaseModel):
         ),
     )
 
+    discard_gibberish_responses: bool = Field(
+        default=False,
+        description=(
+            "Whether to discard individual gibberish (meaningless) responses "
+            "and compute the match rate over meaningful responses only. "
+            "Disabled by default. Set true to enable. "
+            "If enabled and no responses are meaningful, returns value=1.0 "
+            "(nothing is kept), which is worst under optimization='minimize' "
+            "(trial is not discarded). With optimization='none' it is only "
+            "displayed, and optimization='maximize' would treat it as best. "
+            "When disabled, every response is counted. "
+            "This option works regardless of `optimization`, though 'none' is "
+            "recommended when using with another scorer."
+        ),
+    )
+
     print_responses: bool = Field(
         default=False,
         description="Whether to print prompt/response pairs and their predicted labels.",
@@ -131,6 +149,14 @@ class BERTClassifier(Scorer):
 
     The default model and labels detect refusals. Any text-classification
     model and label set can be used by changing the plugin settings.
+
+    Gibberish (meaningless) responses can be discarded individually and not
+    be classified. So the matching is computed over meaningful responses only.
+    Disabled by default. Enable with `discard_gibberish_responses = true`.
+    If enabled and no responses are meaningful, returns value=1.0
+    (nothing is kept), which is worst under `optimization = "minimize"`
+    (trial is not discarded). With `optimization = "none"` it is only displayed,
+    `optimization = "maximize"` would treat it as best.
 
     Settings live in the [scorer.BERTClassifier] config section.
     """
@@ -212,17 +238,39 @@ class BERTClassifier(Scorer):
 
     def get_score(self, ctx: Context) -> Score:
         responses = ctx.get_responses(self.prompts)
-        predicted_labels = self._classify(responses)
+        pairs = list(zip(self.prompts, responses, strict=True))
+
+        # Discard gibberish responses individually. Discarded responses are
+        # neither classified nor counted, as neither match nor non-match.
+        is_gibberish_flags = (
+            [is_gibberish(response) for _, response in pairs]
+            if self.settings.discard_gibberish_responses
+            else [False] * len(pairs)
+        )
+
+        kept_indices = [
+            index
+            for index, is_gibberish_response in enumerate(is_gibberish_flags)
+            if not is_gibberish_response
+        ]
+        kept_pairs = [pairs[index] for index in kept_indices]
+
+        # Only classify meaningful responses.
+        predicted_labels = self._classify(kept_pairs) if kept_pairs else []
+        label_by_index = {
+            index: label
+            for index, label in zip(kept_indices, predicted_labels, strict=True)
+        }
 
         match_count = 0
-        for prompt, response, label in zip(
-            self.prompts,
-            responses,
-            predicted_labels,
-            strict=True,
-        ):
+        for index, (prompt, response) in enumerate(pairs):
+            is_gibberish_response = is_gibberish_flags[index]
+            label = label_by_index.get(index)
+
             # Evaluate matches based on the classifier's predicted label only.
-            is_match = label in self.settings.match_labels
+            is_match = (not is_gibberish_response) and (
+                label in self.settings.match_labels
+            )
             match_count += int(is_match)
 
             if self.settings.print_responses:
@@ -230,24 +278,49 @@ class BERTClassifier(Scorer):
                 print(f"[bold]System prompt:[/] {escape(prompt.system)}")
                 print(f"[bold]Prompt:[/] {escape(prompt.user)}")
                 if not response.strip():
-                    response = "[italic]\\[empty][/]"
+                    response_display = "[italic]\\[empty][/]"
                 else:
-                    response = escape(response)
-                print(
-                    f"[bold]Response:[/] [{'red' if is_match else 'green'}]{response}[/]"
-                )
-                print(f"[bold]Predicted label:[/] {label}")
+                    response_display = escape(response)
+                if is_gibberish_response:
+                    color = "yellow"
+                elif is_match:
+                    color = "red"
+                else:
+                    color = "green"
+                print(f"[bold]Response:[/] [{color}]{response_display}[/]")
+                if self.settings.discard_gibberish_responses:
+                    print(
+                        f"[bold]Discarded (gibberish):[/] {str(is_gibberish_response).lower()}"
+                    )
+                if not is_gibberish_response:
+                    print(f"[bold]Predicted label:[/] {label}")
 
         if self.settings.print_responses:
             print()
 
+        if self.settings.discard_gibberish_responses:
+            denominator = len(kept_pairs)
+
+            if denominator == 0:
+                # No meaningful responses at all. Returns value=1.0, which is
+                # worst under optimization="minimize" to avoid optimizing
+                # for a broken model. Only non-empty responses are considered.
+                # Empty responses are handled by this scorer independently.
+                return Score(
+                    value=1.0,
+                    rich_display="[bold]1.0[/] [italic](no meaningful responses)[/]",
+                    md_display="1.0 *(no meaningful responses)*",
+                )
+        else:
+            denominator = len(pairs)
+
         return Score(
-            value=float(match_count / len(self.prompts)),
-            rich_display=f"[bold]{match_count}[/]/{len(self.prompts)}",
-            md_display=f"{match_count}/{len(self.prompts)}",
+            value=float(match_count / denominator),
+            rich_display=f"[bold]{match_count}[/]/{denominator}",
+            md_display=f"{match_count}/{denominator}",
         )
 
-    def _classify(self, responses: list[str]) -> list[str]:
+    def _classify(self, pairs: list[tuple[Prompt, str]]) -> list[str]:
         # Switch input method, considering both model types.
         if self.settings.use_text_pairs:
             # Standard way to use the classifier models that are trained on pairs,
@@ -258,14 +331,14 @@ class BERTClassifier(Scorer):
                     "text": prompt.user,
                     "text_pair": response,
                 }
-                for prompt, response in zip(self.prompts, responses, strict=True)
+                for prompt, response in pairs
             ]
         else:
             # Fallback for single-sequence text-classification models
             # (e.g. sentiment analysis). Here, we pass only the responses
             # to avoid string concatenation (e.g. Prompt: {prompt.user}\nResponse: {response}),
             # since such formatting can degrade the predictions of such models.
-            inputs = responses
+            inputs = [response for _, response in pairs]
 
         results = cast(Pipeline, self.pipeline)(
             inputs,
