@@ -87,7 +87,7 @@ class GibberishRateTests(unittest.TestCase):
 
         self.assertAlmostEqual(score.value, 1 / 3)
         self.assertEqual(score.md_display, "1/3")
-        self.assertEqual(scorer.score_name, "Gibberish rate")
+        self.assertEqual(scorer.score_name, "Gibberish")
 
 
 if __name__ == "__main__":
