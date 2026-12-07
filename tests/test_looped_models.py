@@ -127,5 +127,28 @@ class ModuleIOTests(unittest.TestCase):
             self.assertTrue(torch.equal(output, expected_output))
 
 
+class ResidualTests(unittest.TestCase):
+    def test_sequential_layers(self) -> None:
+        prompts = cast(Any, [0.0, 1.0, 2.0])
+        model = FakeModel(4, [0, 1, 2, 3], batch_size=8)
+
+        residuals = model.get_residuals(prompts)
+
+        # (prompt, embeddings + layers, component)
+        self.assertEqual(residuals.shape, (3, 5, HIDDEN_SIZE))
+        for layer_index in range(4):
+            self.assertTrue(
+                torch.equal(residuals[:, layer_index + 1], model.trace[layer_index][2])
+            )
+
+    def test_looped_layers_are_rejected(self) -> None:
+        # A looped model returns one hidden state per layer invocation. Using them
+        # as if there were one per layer would silently misalign layers and residuals.
+        model = FakeModel(4, [0, 1, 2, 1, 2, 3], batch_size=8)
+
+        with self.assertRaisesRegex(Exception, "7 hidden states, but 5 were expected"):
+            model.get_residuals(cast(Any, [0.0, 1.0, 2.0]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -701,6 +701,16 @@ class Model:
         # This cast is valid because we passed output_hidden_states=True above.
         hidden_states = cast(tuple[tuple[FloatTensor]], outputs.hidden_states)[0]
 
+        # Models with looped layers (e.g. Dory) return one hidden state per layer
+        # invocation, so the hidden states can't be mapped to layers by index.
+        if len(hidden_states) != len(self.get_layers()) + 1:
+            raise Exception(
+                f"The model returned {len(hidden_states)} hidden states, but "
+                f"{len(self.get_layers()) + 1} were expected (embeddings plus one "
+                "per layer). Models that invoke layers more than once per forward "
+                "pass are not supported by residual-based operations."
+            )
+
         # Models with Hyper-Connections (e.g. DeepSeek V4 and GLM 5.3) have several
         # residual streams, so their hidden states have shape
         # (prompt, position, stream, component). We use the mean of the streams.
