@@ -704,7 +704,7 @@ class Model:
         # Models with looped layers (e.g. Dory) return one hidden state per layer
         # invocation, so the hidden states can't be mapped to layers by index.
         if len(hidden_states) != len(self.get_layers()) + 1:
-            raise Exception(
+            raise NotImplementedError(
                 f"The model returned {len(hidden_states)} hidden states, but "
                 f"{len(self.get_layers()) + 1} were expected (embeddings plus one "
                 "per layer). Models that invoke layers more than once per forward "
