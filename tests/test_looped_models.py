@@ -60,16 +60,12 @@ class FakeModel(Model):
         return None, SimpleNamespace(hidden_states=(tuple(hidden_states),))
 
 
-def last_io(
-    model: FakeModel, layer_index: int, batch_count: int = 1
-) -> tuple[Tensor, Tensor]:
-    # The I/O of the last invocation of the layer in each batch.
+def expected_io(model: FakeModel, layer_index: int) -> tuple[Tensor, Tensor]:
+    # Every invocation of the layer across batches, concatenated in invocation order.
     invocations = [entry for entry in model.trace if entry[0] == layer_index]
-    per_batch = len(invocations) // batch_count
-    last = invocations[per_batch - 1 :: per_batch]
     return (
-        torch.cat([input for _, input, _ in last]),
-        torch.cat([output for _, _, output in last]),
+        torch.cat([input for _, input, _ in invocations]),
+        torch.cat([output for _, _, output in invocations]),
     )
 
 
@@ -85,10 +81,11 @@ class ModuleIOTests(unittest.TestCase):
             self.assertEqual(list(module_io[layer_index]), ["proj"])
             self.assertEqual(list(module_io[layer_index]["proj"]), [0])
             input, output = module_io[layer_index]["proj"][0]
-            expected_input, expected_output = last_io(model, layer_index)
-            # However often the layer is invoked, there is one row per prompt,
-            # taken from the layer's last invocation.
-            self.assertEqual(input.shape[0], len(prompts))
+            expected_input, expected_output = expected_io(model, layer_index)
+            # Every invocation must be captured, in invocation order.
+            self.assertEqual(
+                input.shape[0], len(prompts) * invocation_order.count(layer_index)
+            )
             self.assertTrue(torch.equal(input, expected_input))
             self.assertTrue(torch.equal(output, expected_output))
             # Each captured pair must be a genuine sample of the module's behavior.
@@ -119,10 +116,10 @@ class ModuleIOTests(unittest.TestCase):
         module_io = model.get_module_io_batched(prompts)
 
         self.assertEqual(len(module_io), 4)
-        for layer_index in range(4):
+        for layer_index, invocations in enumerate([1, 2, 2, 1]):
             input, output = module_io[layer_index]["proj"][0]
-            expected_input, expected_output = last_io(model, layer_index, batch_count=3)
-            self.assertEqual(input.shape[0], len(prompts))
+            expected_input, expected_output = expected_io(model, layer_index)
+            self.assertEqual(input.shape[0], len(prompts) * invocations)
             self.assertTrue(torch.equal(input, expected_input))
             self.assertTrue(torch.equal(output, expected_output))
 
@@ -146,7 +143,9 @@ class ResidualTests(unittest.TestCase):
         # as if there were one per layer would silently misalign layers and residuals.
         model = FakeModel(4, [0, 1, 2, 1, 2, 3], batch_size=8)
 
-        with self.assertRaisesRegex(Exception, "7 hidden states, but 5 were expected"):
+        with self.assertRaisesRegex(
+            NotImplementedError, "7 hidden states, but 5 were expected"
+        ):
             model.get_residuals(cast(Any, [0.0, 1.0, 2.0]))
 
 

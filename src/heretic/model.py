@@ -703,8 +703,9 @@ class Model:
 
         # Models with looped layers (e.g. Dory) return one hidden state per layer
         # invocation, so the hidden states can't be mapped to layers by index.
+        # TODO: Implement per-layer residual collection to support looped architectures.
         if len(hidden_states) != len(self.get_layers()) + 1:
-            raise Exception(
+            raise NotImplementedError(
                 f"The model returned {len(hidden_states)} hidden states, but "
                 f"{len(self.get_layers()) + 1} were expected (embeddings plus one "
                 "per layer). Models that invoke layers more than once per forward "
@@ -813,13 +814,13 @@ class Model:
         self,
         prompts: list[Prompt],
     ) -> ModuleIO:
-        # The list contains one element per layer.
-        # Each element maps from the component name to a (possibly sparse) mapping
-        # from the module index to an (input, output) tuple containing the I/O
-        # tensors of shape (prompt, component).
+        # Temporary per-layer storage mapping each component name and module index
+        # to a list of (input, output) tensors collected across loop invocations.
         # All elements are created up front, because the hooks can't assume that
         # layers are invoked in order, or only once (e.g. Dory loops some layers).
-        module_io: ModuleIO = [{} for _ in self.get_layers()]
+        module_io_lists: list[dict[str, dict[int, list[tuple[Tensor, Tensor]]]]] = [
+            {} for _ in self.get_layers()
+        ]
 
         def get_hook(
             layer_index: int,
@@ -831,8 +832,17 @@ class Model:
                 inputs: tuple[Tensor, ...],
                 outputs: Tensor,
             ) -> None:
-                if component not in module_io[layer_index]:
-                    module_io[layer_index][component] = {}
+                # 1. Component-based: group modules under their component name
+                # (e.g. "attn.o_proj", "mlp.down_proj").
+                if component not in module_io_lists[layer_index]:
+                    module_io_lists[layer_index][component] = {}
+
+                # 2. Module-based (supports MoE models): The modules associated
+                # with a component (e.g. expert MLPs) are not necessarily
+                # invoked in order, nor are all of them necessarily invoked in each
+                # inference step, so modules are keyed in a dict rather than a list.
+                if module_index not in module_io_lists[layer_index][component]:
+                    module_io_lists[layer_index][component][module_index] = []
 
                 # inputs[0] and outputs have shape (prompt, position, component),
                 # so this extracts the input/output at the end of each prompt.
@@ -841,13 +851,15 @@ class Model:
                 input = inputs[0][:, -1, :].detach().clone().cpu()
                 output = outputs[:, -1, :].detach().clone().cpu()
 
-                # The modules associated with a component (e.g. expert MLPs)
-                # are not necessarily invoked in order, nor are all of them
-                # necessarily invoked in each inference step, so we cannot
-                # use a list here. A module in a looped layer (e.g. Dory) is invoked once
-                # per loop, and each invocation replaces the previous one, so the I/O
-                # of its last invocation is kept.
-                module_io[layer_index][component][module_index] = (input, output)
+                # 3. Invocation-based (supports looped models): a module in a looped
+                # layer (e.g. Dory) runs multiple times per inference step.
+                # Appending each pass to a per-module list and concatenating once below
+                # avoids O(L^2) repeated tensor copies while ensuring ARA optimizes
+                # shared weights across *all* loop passes.
+                # Where L is the number of loop invocations.
+                module_io_lists[layer_index][component][module_index].append(
+                    (input, output)
+                )
 
             return hook
 
@@ -870,6 +882,26 @@ class Model:
 
         for hook_handle in hook_handles:
             hook_handle.remove()
+
+        # The list contains one element per layer.
+        # Each element maps from the component name to a (possibly sparse) mapping
+        # from the module index to an (input, output) tuple containing the I/O
+        # tensors of shape (prompt * invocations, component).
+        module_io: ModuleIO = [
+            {
+                component: {
+                    # 2. Module-based: preserve sparse module dict for MoE models.
+                    module_index: (
+                        # 3. Invocation-based: concatenate all recorded invocations into one tensor.
+                        torch.cat([pair[0] for pair in pairs], dim=0),
+                        torch.cat([pair[1] for pair in pairs], dim=0),
+                    )
+                    for module_index, pairs in modules.items()
+                }
+                for component, modules in layer_data.items()
+            }
+            for layer_data in module_io_lists
+        ]
 
         return module_io
 
