@@ -807,7 +807,9 @@ class Model:
         # Each element maps from the component name to a (possibly sparse) mapping
         # from the module index to an (input, output) tuple containing the I/O
         # tensors of shape (prompt, component).
-        module_io: ModuleIO = []
+        # All elements are created up front, because the hooks can't assume that
+        # layers are invoked in order, or only once (e.g. Dory loops some layers).
+        module_io: ModuleIO = [{} for _ in self.get_layers()]
 
         def get_hook(
             layer_index: int,
@@ -819,19 +821,8 @@ class Model:
                 inputs: tuple[Tensor, ...],
                 outputs: Tensor,
             ) -> None:
-                if len(module_io) == layer_index:
-                    # First invocation of the hook for this layer.
-                    module_io.append({})
-
-                # Layers are invoked in order during inference,
-                # so this should always hold.
-                assert len(module_io) == layer_index + 1
-
                 if component not in module_io[layer_index]:
                     module_io[layer_index][component] = {}
-
-                # Each module should be invoked at most once per inference step.
-                assert module_index not in module_io[layer_index][component]
 
                 # inputs[0] and outputs have shape (prompt, position, component),
                 # so this extracts the input/output at the end of each prompt.
@@ -843,7 +834,9 @@ class Model:
                 # The modules associated with a component (e.g. expert MLPs)
                 # are not necessarily invoked in order, nor are all of them
                 # necessarily invoked in each inference step, so we cannot
-                # use a list here.
+                # use a list here. A module in a looped layer (e.g. Dory) is invoked once
+                # per loop, and each invocation replaces the previous one, so the I/O
+                # of its last invocation is kept.
                 module_io[layer_index][component][module_index] = (input, output)
 
             return hook
