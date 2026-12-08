@@ -11,7 +11,7 @@ from pathlib import Path
 def get_file_sha256(file_path: str | Path) -> str:
     hash = hashlib.sha256()
 
-    with open(file_path, "rb") as file:
+    with Path(file_path).open("rb") as file:
         # Read the file in 64 kB blocks.
         for block in iter(lambda: file.read(65536), b""):
             hash.update(block)
@@ -56,7 +56,7 @@ for test_directory in script_directory.iterdir():
             valid_hashes: dict[str, set[str]] = {}
 
             for hash_file in hash_files:
-                with open(hash_file, "r", encoding="utf-8") as file:
+                with hash_file.open("r", encoding="utf-8") as file:
                     for line in file:
                         if line.strip():
                             sha256, filename = line.split()
