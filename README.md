@@ -13,8 +13,7 @@ All in an afternoon, on your gaming PC.
 
 [![Discord](https://img.shields.io/discord/1447831134212984903?color=5865F2&label=discord&labelColor=black&logo=discord&logoColor=white&style=for-the-badge)](https://discord.gg/gdXc48gSyT)&nbsp;&nbsp;&nbsp;&nbsp;
 [![Matrix](https://img.shields.io/badge/Matrix-black?logo=matrix&style=for-the-badge)](https://matrix.to/#/#heretic:matrix.org)&nbsp;&nbsp;&nbsp;
-[![Follow us on Hugging Face](https://huggingface.co/datasets/huggingface/badges/resolve/main/follow-us-on-hf-md-dark.svg)](https://huggingface.co/heretic-org)&nbsp;&nbsp;&nbsp;
-[![Codeberg mirror](https://img.shields.io/badge/Codeberg%20mirror-black?logo=codeberg&style=for-the-badge)](https://codeberg.org/p-e-w/heretic)
+[![Follow us on Hugging Face](https://huggingface.co/datasets/huggingface/badges/resolve/main/follow-us-on-hf-md-dark.svg)](https://huggingface.co/heretic-org)
 
 </div>
 
@@ -154,9 +153,8 @@ when passed to the modifier, minimize or maximize a set of configurable scores o
 Heretic ships with two modifiers:
 
 * **Arbitrary-Rank Ablation (ARA)**[^4]: This is the default modifier, and was
-  specifically developed for use in Heretic. You can find an overview of how ARA
-  works in [the original pull request](https://github.com/p-e-w/heretic/pull/211),
-  and see the precise implementation in [`ara.py`](/src/heretic/modifiers/ara.py).
+  specifically developed for use in Heretic. You can see the precise implementation
+  in [`ara.py`](/src/heretic/modifiers/ara.py).
 
 * **Directional ablation aka "abliteration"**[^5]: The classic method for refusal
   suppression. Heretic's implementation uses a flexible ablation weight kernel over
@@ -237,10 +235,10 @@ I have been using LLM assistance *very* sparingly since. While many Heretic cont
 use coding agents, I carefully review every single line of code that I merge.
 There's no "LGTM" here!
 
-Don't believe me? Check out [this pull request](https://github.com/p-e-w/heretic/pull/53),
-which accumulated **almost 350 human-written comments** over more than 7 months
+Don't believe me? The pull request that introduced the plugin system
+accumulated **almost 350 human-written comments** over more than 7 months
 as we discussed the implementation.
-And [here is another PR](https://github.com/p-e-w/heretic/pull/191) with
+And the one that introduced reproducibility and the Heretic Grimoire had
 **more than 200 comments.**
 
 I am the opposite of a luddite and I have used agents liberally for other projects,
@@ -293,7 +291,7 @@ If you use Heretic for your research, please cite it using the following BibTeX 
   year = {2025},
   publisher = {GitHub},
   journal = {GitHub repository},
-  howpublished = {\url{https://github.com/p-e-w/heretic}}
+  howpublished = {\url{https://github.com/Vinay-Umrethe/heretic}}
 }
 ```
 
