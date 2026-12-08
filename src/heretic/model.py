@@ -701,8 +701,9 @@ class Model:
         # This cast is valid because we passed output_hidden_states=True above.
         hidden_states = cast(tuple[tuple[FloatTensor]], outputs.hidden_states)[0]
 
-        # Models with looped layers (e.g. Dory) return one hidden state per layer
-        # invocation, so the hidden states can't be mapped to layers by index.
+        # Models with looped layers (e.g. nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16)
+        # return one hidden state per layer invocation, so the hidden states can't
+        # be mapped to layers by index.
         # TODO: Implement per-layer residual collection to support looped architectures.
         if len(hidden_states) != len(self.get_layers()) + 1:
             raise NotImplementedError(
