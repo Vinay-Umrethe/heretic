@@ -21,10 +21,11 @@ from transformers import (
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerBase,
+    PreTrainedTokenizerFast,
     ProcessorMixin,
     TextStreamer,
 )
-from transformers.generation import (
+from transformers.generation.utils import (
     GenerateDecoderOnlyOutput,
 )
 
@@ -100,7 +101,7 @@ def strftime_fixed_date(format: str) -> str:
     return datetime(2026, 1, 1, tzinfo=timezone.utc).strftime(format)
 
 
-def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bool:
+def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase | PreTrainedTokenizerFast) -> bool:
     # Some chat templates (e.g. Gemma 2 and its fine-tunes) reject the system role
     # outright, raising when one is present; others silently drop it. The only
     # reliable way to tell is to render a probe chat and check whether a sentinel
@@ -132,7 +133,7 @@ ModuleIO: TypeAlias = list[dict[str, dict[int, tuple[Tensor, Tensor]]]]
 
 
 class Model:
-    model: PreTrainedModel | PeftModel
+    model: PreTrainedModel | PeftModel | None
     tokenizer: PreTrainedTokenizerBase
     # Set for multimodal models, None for text-only ones.
     processor: ProcessorMixin | None
@@ -320,6 +321,8 @@ class Model:
         self._zero_lora_weights()
 
     def _zero_lora_weights(self):
+        if self.model is None:
+            raise Exception("Model is not loaded; cannot zero LoRA weights.")
         for name, module in self.model.named_modules():
             if ("lora_A" in name or "lora_B" in name) and hasattr(module, "weight"):
                 torch.nn.init.zeros_(module.weight)
@@ -349,7 +352,7 @@ class Model:
             )
         return None
 
-    def get_merged_model(self) -> PreTrainedModel:
+    def get_merged_model(self) -> PreTrainedModel | PeftModel | Module | None:
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PeftModel)
 
