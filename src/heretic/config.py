@@ -3,6 +3,7 @@
 
 import os
 from enum import Enum
+from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
 from pydantic import (
@@ -39,7 +40,7 @@ class ExportStrategy(str, Enum):
 
 
 class SingleDatasetSpecification(BaseModel):
-    dataset: str = Field(
+    dataset: str | Path = Field(
         description="Hugging Face dataset ID, or path to dataset on disk."
     )
 
@@ -191,10 +192,10 @@ class BenchmarkSpecification(BaseModel):
     )
 
 
-def _config_path() -> str:
-    path = os.environ.get("HERETIC_CONFIG_FILE", "config.toml")
+def _config_path() -> Path:
+    path = Path(os.environ.get("HERETIC_CONFIG_FILE", "config.toml"))
 
-    if "HERETIC_CONFIG_FILE" in os.environ and not os.path.isfile(path):
+    if "HERETIC_CONFIG_FILE" in os.environ and not path.is_file():
         raise SystemExit(f"heretic: configuration file {path} does not exist")
 
     return path
@@ -217,7 +218,7 @@ class Settings(BaseSettings):
         exclude=True,
     )
 
-    collect_reproducibles: str | None = Field(
+    collect_reproducibles: Path | None = Field(
         default=None,
         description=(
             "If this directory path is set, then instead of modifying a model, "
@@ -227,7 +228,7 @@ class Settings(BaseSettings):
         exclude=True,
     )
 
-    reproduce: str | None = Field(
+    reproduce: str | Path | None = Field(
         default=None,
         description=(
             "If this path or URL to a reproduce.json file is set, load reproduction information "
@@ -431,8 +432,8 @@ class Settings(BaseSettings):
         ),
     )
 
-    study_checkpoint_dir: str = Field(
-        default="checkpoints",
+    study_checkpoint_dir: Path = Field(
+        default=Path("checkpoints"),
         description="Directory to save and load study progress to/from.",
         exclude=True,
     )
@@ -534,7 +535,7 @@ class Settings(BaseSettings):
         description='Action to take with the modified model: "save", "upload", or unset to prompt the user.',
     )
 
-    save_directory: str | None = Field(
+    save_directory: Path | None = Field(
         default=None,
         description="Directory to save the model to, or unset to prompt the user.",
         exclude=True,
