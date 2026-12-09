@@ -2,6 +2,7 @@
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
 # Arbitrary-Rank Ablation (ARA) (Weidmann 2026)
+# See https://github.com/p-e-w/heretic/pull/211 for more information.
 
 import math
 from dataclasses import asdict, dataclass

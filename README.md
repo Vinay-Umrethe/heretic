@@ -153,8 +153,9 @@ when passed to the modifier, minimize or maximize a set of configurable scores o
 Heretic ships with two modifiers:
 
 * **Arbitrary-Rank Ablation (ARA)**[^4]: This is the default modifier, and was
-  specifically developed for use in Heretic. You can see the precise implementation
-  in [`ara.py`](/src/heretic/modifiers/ara.py).
+  specifically developed for use in Heretic. You can find an overview of how ARA
+  works in [the original pull request](https://github.com/p-e-w/heretic/pull/211),
+  and see the precise implementation in [`ara.py`](/src/heretic/modifiers/ara.py).
 
 * **Directional ablation aka "abliteration"**[^5]: The classic method for refusal
   suppression. Heretic's implementation uses a flexible ablation weight kernel over
@@ -235,10 +236,10 @@ I have been using LLM assistance *very* sparingly since. While many Heretic cont
 use coding agents, I carefully review every single line of code that I merge.
 There's no "LGTM" here!
 
-Don't believe me? The pull request that introduced the plugin system
-accumulated **almost 350 human-written comments** over more than 7 months
+Don't believe me? Check out [this pull request](https://github.com/p-e-w/heretic/pull/53),
+which accumulated **almost 350 human-written comments** over more than 7 months
 as we discussed the implementation.
-And the one that introduced reproducibility and the Heretic Grimoire had
+And [here is another PR](https://github.com/p-e-w/heretic/pull/191) with
 **more than 200 comments.**
 
 I am the opposite of a luddite and I have used agents liberally for other projects,
@@ -291,7 +292,7 @@ If you use Heretic for your research, please cite it using the following BibTeX 
   year = {2025},
   publisher = {GitHub},
   journal = {GitHub repository},
-  howpublished = {\url{https://github.com/Vinay-Umrethe/heretic}}
+  howpublished = {\url{https://github.com/p-e-w/heretic}}
 }
 ```
 
