@@ -474,7 +474,9 @@ class Model:
             model = model.base_model.model
 
         if isinstance(model, HrmTextForCausalLM):
-            return model.model.L_module.layers + model.model.H_module.layers
+            # Abliteration edits mostly the upper part of the layer list.
+            # L comes last because only L edits change how the model answers harmful requests.
+            return model.model.H_module.layers + model.model.L_module.layers
 
         # Most multimodal models.
         with suppress(Exception):

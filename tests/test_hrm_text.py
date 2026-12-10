@@ -121,10 +121,10 @@ class HrmTextTests(unittest.TestCase):
         expected = torch.stack(
             [
                 states[0][:, -1],
-                cycles[:, :, :3, 0].mean((1, 2)),
-                cycles[:, :, :3, 1].mean((1, 2)),
                 cycles[:, :, 3, 0].mean(1),
                 torch.stack(high_ends).mean(0),
+                cycles[:, :, :3, 0].mean((1, 2)),
+                cycles[:, :, :3, 1].mean((1, 2)),
             ],
             dim=1,
         )
@@ -135,7 +135,7 @@ class HrmTextTests(unittest.TestCase):
         layers = list(model.get_layers())
         io = model.get_module_io(self.prompts)
         batched = model.get_module_io_batched(self.prompts)
-        for index, visits in enumerate((6, 6, 2, 2)):
+        for index, visits in enumerate((2, 2, 6, 6)):
             for name, modules in model.get_layer_modules(index).items():
                 inputs, outputs = io[index][name][0]
                 self.assertEqual(len(inputs), 2 * visits)
