@@ -58,7 +58,7 @@ class ModelValidateInitOnlyTests(unittest.TestCase):
     ) -> Settings:
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "config.toml").write_text(config_toml)
-            previous_directory = os.getcwd()
+            previous_directory = Path.cwd()
             os.chdir(directory)
             try:
                 with patch.object(sys, "argv", list(argv)):
@@ -150,7 +150,7 @@ class ConfigFileSelectionTests(unittest.TestCase):
             if heretic_config is not None:
                 environment["HERETIC_CONFIG_FILE"] = heretic_config
 
-            previous_directory = os.getcwd()
+            previous_directory = Path.cwd()
             os.chdir(directory)
             try:
                 with (

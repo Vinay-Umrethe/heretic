@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cpuinfo
@@ -91,11 +92,10 @@ def get_amdgpu_driver_version() -> str | None:
 
     # 3. Try /sys/module/amdgpu/version (Linux kernel driver version)
     try:
-        if platform.system() == "Linux":
-            version_path = "/sys/module/amdgpu/version"
-            if os.path.exists(version_path):
-                with open(version_path, "r", encoding="utf-8") as f:
-                    return f.read().strip()
+        version_path = Path("/sys/module/amdgpu/version")
+        if platform.system() == "Linux" and version_path.exists():
+            with version_path.open("r", encoding="utf-8") as f:
+                return f.read().strip()
     except Exception:  # noqa: S110
         pass
 

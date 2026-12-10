@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
 import tempfile
 import traceback
@@ -136,7 +135,7 @@ def ask_if_unset(value: T, question: Question, unsafe: bool = False) -> T:
         return value
 
 
-def is_hf_path(path: str) -> bool:
+def is_hf_path(path: str | Path) -> bool:
     """Checks whether a path likely refers to a Hugging Face repository."""
 
     # Match Transformers: Existing local paths take precedence over Hub lookup,
@@ -144,7 +143,7 @@ def is_hf_path(path: str) -> bool:
     if Path(path).exists():
         return False
 
-    validate_repo_id(path)
+    validate_repo_id(str(path))
     return True
 
 
@@ -175,12 +174,12 @@ def _load_prompts_single(
     settings: Settings,
     specification: SingleDatasetSpecification,
 ) -> list[Prompt]:
-    path = specification.dataset
+    path = Path(specification.dataset)
     split_str = specification.split
 
-    if os.path.isfile(path):
+    if path.is_file():
         # Plain text file with one prompt per line. Empty lines are ignored.
-        with open(path, encoding="utf-8") as file:
+        with path.open(encoding="utf-8") as file:
             prompts = [line.strip() for line in file if line.strip()]
 
         # The split is optional for text files. When given, it selects a subset
@@ -202,7 +201,7 @@ def _load_prompts_single(
             # version is recorded for reproducibility.
             if specification.commit is None:
                 try:
-                    specification.commit = huggingface_hub.dataset_info(path).sha
+                    specification.commit = huggingface_hub.dataset_info(str(path)).sha
                 except Exception as error:
                     # Fetching the commit hash requires internet access, but the
                     # dataset itself may be fully cached locally. Proceed without
@@ -213,12 +212,12 @@ def _load_prompts_single(
                         "The dataset version will not be pinned.[/]"
                     )
             dataset = load_dataset(
-                path,
+                str(path),
                 name=specification.config,
                 revision=specification.commit,
                 split=split_str,
             )
-        elif Path(path, DATASET_STATE_JSON_FILENAME).exists():
+        elif (path / DATASET_STATE_JSON_FILENAME).exists():
             # Dataset saved with datasets.save_to_disk; needs special handling.
             # Path should be the subdirectory for a particular split.
             dataset = load_from_disk(path)
@@ -231,7 +230,7 @@ def _load_prompts_single(
         else:
             # Path should be a local directory.
             dataset = load_dataset(
-                path,
+                str(path),
                 name=specification.config,
                 split=split_str,
                 # Don't require the number of examples (lines) per split to be pre-defined.
@@ -279,12 +278,12 @@ def load_prompts(
 
 def format_dataset_specification(specification: DatasetSpecification) -> str:
     if isinstance(specification, SingleDatasetSpecification):
-        return specification.dataset
+        return str(specification.dataset)
     else:
         return (
             "\\["
             + ", ".join(
-                single_specification.dataset for single_specification in specification
+                str(single_specification.dataset) for single_specification in specification
             )
             + "]"
         )
@@ -442,7 +441,7 @@ def generate_requirements_txt() -> str:
 
 
 def format_hf_link(
-    path: str,
+    path: str | Path,
     commit: str | None = None,
     is_dataset: bool = False,
 ) -> str:

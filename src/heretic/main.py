@@ -316,18 +316,15 @@ def run():
     # Silence the warning about multivariate TPE being experimental.
     warnings.filterwarnings("ignore", category=ExperimentalWarning)
 
-    os.makedirs(settings.study_checkpoint_dir, exist_ok=True)
+    settings.study_checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-    study_checkpoint_file = os.path.join(
-        settings.study_checkpoint_dir,
-        "".join(
-            [(c if (c.isalnum() or c in ["_", "-"]) else "--") for c in settings.model]
-        )
-        + ".jsonl",
-    )
+    study_checkpoint_file_name = "".join(
+                [(c if (c.isalnum() or c in ["_", "-"]) else "--") for c in settings.model]
+            ) + ".jsonl"
+    study_checkpoint_file = settings.study_checkpoint_dir / study_checkpoint_file_name
 
-    lock_obj = JournalFileOpenLock(study_checkpoint_file)
-    backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
+    lock_obj = JournalFileOpenLock(str(study_checkpoint_file))
+    backend = JournalFileBackend(str(study_checkpoint_file), lock_obj=lock_obj)
     storage = JournalStorage(backend)
 
     try:
@@ -409,8 +406,8 @@ def run():
                 json.loads(existing_study.user_attrs["settings"]), settings
             )
         elif action == "restart":
-            os.unlink(study_checkpoint_file)
-            backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
+            study_checkpoint_file.unlink()
+            backend = JournalFileBackend(str(study_checkpoint_file), lock_obj=lock_obj)
             storage = JournalStorage(backend)
 
     model = Model(settings)
@@ -1073,14 +1070,14 @@ def run():
                             if strategy == ExportStrategy.ADAPTER:
                                 print("Saving LoRA adapter...")
                                 model.model.save_pretrained(
-                                    save_directory,
+                                    str(save_directory),
                                     max_shard_size=settings.max_shard_size,
                                 )
                             else:
                                 print("Saving merged model...")
                                 merged_model = model.get_merged_model()
                                 merged_model.save_pretrained(
-                                    save_directory,
+                                    str(save_directory),
                                     max_shard_size=settings.max_shard_size,
                                 )
                                 del merged_model

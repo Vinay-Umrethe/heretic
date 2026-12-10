@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from pydantic import BaseModel
@@ -47,7 +48,7 @@ class WriteSettingsToConfigTests(unittest.TestCase):
                 for key, value in os.environ.items()
                 if not key.startswith("HERETIC_")
             }
-            previous_directory = os.getcwd()
+            previous_directory = Path.cwd()
             os.chdir(directory)
             try:
                 with (

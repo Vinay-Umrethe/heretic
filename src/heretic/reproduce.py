@@ -32,7 +32,7 @@ from .system import (
 from .utils import ask_if_unset, print
 
 
-def collect_reproducibles(path: str):
+def collect_reproducibles(path: str | Path):
     print(
         f"Collecting [bold]reproduce.json[/] files from Hugging Face and storing them in [bold]{path}[/]..."
     )
@@ -115,15 +115,16 @@ def collect_reproducibles(path: str):
     print(f"Already stored: [bold]{found - downloaded}[/] files")
 
 
-def load_reproduction_information(path: str) -> dict[str, Any]:
-    if path.lower().startswith(("http://", "https://")):
+def load_reproduction_information(path: str | Path) -> dict[str, Any]:
+    strpath = str(path)
+    if strpath.lower().startswith(("http://", "https://")):
         # The path is a URL on the web.
 
         # Obtain raw download URL.
-        path = path.replace("/blob/", "/raw/")  # Hugging Face, GitHub
-        path = path.replace("/src/branch/", "/raw/branch/")  # Codeberg
+        strpath = strpath.replace("/blob/", "/raw/")  # Hugging Face, GitHub
+        strpath = strpath.replace("/src/branch/", "/raw/branch/")  # Codeberg
 
-        json_str = urlopen(path).read().decode("utf-8")
+        json_str = urlopen(strpath).read().decode("utf-8")
     else:
         # The path is (assumed to be) a local file system path.
         json_str = Path(path).read_text(encoding="utf-8")
