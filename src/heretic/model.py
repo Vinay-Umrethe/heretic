@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+from collections import Counter
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from typing import Any, TypeAlias, cast
 
@@ -10,7 +11,6 @@ import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from torch import FloatTensor, LongTensor, Tensor
 from torch.nn import Module, ModuleList
-from torch.utils.hooks import RemovableHandle
 from transformers import (
     AutoModelForCausalLM,
     AutoModelForImageTextToText,
@@ -18,6 +18,7 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     BitsAndBytesConfig,
+    HrmTextForCausalLM,
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -127,8 +128,19 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
 # The list contains one element per layer.
 # Each element maps from the component name to a (possibly sparse) mapping
 # from the module index to an (input, output) tuple containing the I/O
-# tensors of shape (prompt, component).
+# tensors indexed by sample and component. Each visit adds a sample per prompt.
 ModuleIO: TypeAlias = list[dict[str, dict[int, tuple[Tensor, Tensor]]]]
+
+
+def _combine_visits(samples: list[tuple[Tensor, Tensor]]) -> tuple[Tensor, Tensor]:
+    if len(samples) == 1:
+        return samples[0]
+    # Keep visits from the same prompt together across batch boundaries.
+    inputs, outputs = zip(*samples)
+    return (
+        torch.stack(inputs, dim=1).flatten(0, 1),
+        torch.stack(outputs, dim=1).flatten(0, 1),
+    )
 
 
 class Model:
@@ -461,6 +473,9 @@ class Model:
         if isinstance(model, PeftModel):
             model = model.base_model.model
 
+        if isinstance(model, HrmTextForCausalLM):
+            return model.model.L_module.layers + model.model.H_module.layers
+
         # Most multimodal models.
         with suppress(Exception):
             return model.model.language_model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
@@ -588,6 +603,92 @@ class Model:
             result.append({"role": "user", "content": "\n\n".join(pending)})
         return result
 
+    def render_chats(
+        self,
+        chats: list[list[dict[str, str]]],
+        **template_kwargs: Any,
+    ) -> list[str]:
+        if (
+            self.model.config.model_type == "hrm_text"
+            and not self.tokenizer.chat_template
+        ):
+            # Base HRM checkpoints accept plain text.
+            return [
+                "\n\n".join(message["content"] for message in chat) for chat in chats
+            ]
+        return cast(
+            list[str],
+            self.tokenizer.apply_chat_template(
+                chats,
+                add_generation_prompt=True,
+                tokenize=False,
+                **template_kwargs,
+            ),
+        )
+
+    def _chat_inputs(
+        self,
+        chats: list[list[dict[str, str]]],
+        response_prefix: str,
+        **template_kwargs: Any,
+    ) -> BatchEncoding:
+        prompts = self.render_chats(chats, **template_kwargs)
+        if self.model.config.model_type == "hrm_text":
+            # Tokenize the answer separately to preserve the prompt boundary.
+            tokens = self.tokenizer(
+                prompts,
+                add_special_tokens=not bool(self.tokenizer.chat_template),
+                return_attention_mask=False,
+                return_token_type_ids=False,
+            )
+            prompt_ids = cast(list[list[int]], tokens["input_ids"])
+            answer_ids = (
+                self.tokenizer.encode(response_prefix, add_special_tokens=False)
+                if response_prefix
+                else []
+            )
+            features = {"input_ids": [ids + answer_ids for ids in prompt_ids]}
+            if self.model.config.prefix_lm:
+                features["token_type_ids"] = [
+                    [1] * len(ids) + [0] * len(answer_ids) for ids in prompt_ids
+                ]
+            return self.tokenizer.pad(features, padding=True, return_tensors="pt").to(
+                self.model.device
+            )
+
+        return self.tokenizer(
+            [prompt + response_prefix for prompt in prompts],
+            return_tensors="pt",
+            padding=True,
+            return_token_type_ids=False,
+        ).to(self.model.device)
+
+    def _generate(self, inputs: BatchEncoding, **kwargs: Any):
+        model = (
+            self.model.get_base_model()
+            if isinstance(self.model, PeftModel)
+            else self.model
+        )
+        with ExitStack() as hooks:
+            if isinstance(model, HrmTextForCausalLM) and "token_type_ids" in inputs:
+                prompt_length = inputs["token_type_ids"].size(1)
+
+                def mark_answer(
+                    module: Module, args: tuple, forward_kwargs: dict
+                ) -> None:
+                    # Transformers copies the last token type when extending the sequence.
+                    # Each step processes the complete answer when the KV cache is disabled.
+                    types = forward_kwargs.get("token_type_ids")
+                    if types is not None and types.size(1) > prompt_length:
+                        types = types.clone()
+                        types[:, prompt_length:] = 0
+                        forward_kwargs["token_type_ids"] = types
+
+                hooks.enter_context(
+                    model.model.register_forward_pre_hook(mark_answer, with_kwargs=True)
+                )
+            return self.model.generate(**inputs, **kwargs)  # ty: ignore[call-non-callable]
+
     def generate(
         self,
         prompts: list[Prompt],
@@ -603,41 +704,16 @@ class Model:
             for prompt in prompts
         ]
 
-        # This cast is valid because list[str] is the return type
-        # for batched operation with tokenize=False.
-        chat_prompts = cast(
-            list[str],
-            self.tokenizer.apply_chat_template(
-                chats,
-                add_generation_prompt=True,
-                tokenize=False,
-                # Overrides the function that templates call to get the current date.
-                strftime_now=strftime_fixed_date,
-            ),
+        inputs = self._chat_inputs(
+            chats, self.settings.response_prefix or "", strftime_now=strftime_fixed_date
         )
 
-        if self.settings.response_prefix:
-            # Append the common response prefix to the prompts so that evaluation happens
-            # at the point where responses start to differ for different prompts.
-            chat_prompts = [
-                prompt + self.settings.response_prefix for prompt in chat_prompts
-            ]
-
-        inputs = self.tokenizer(
-            chat_prompts,
-            return_tensors="pt",
-            padding=True,
-            return_token_type_ids=False,
-        ).to(self.model.device)
-
-        # FIXME: The type checker has been disabled here because of the extremely complex
-        #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
+        outputs = self._generate(
+            inputs,
             **kwargs,
             pad_token_id=self.tokenizer.pad_token_id,
             do_sample=False,  # Use greedy decoding to ensure deterministic outputs.
-        )  # ty:ignore[call-non-callable]
+        )
 
         return inputs, outputs
 
@@ -681,6 +757,57 @@ class Model:
         prompts: list[Prompt],
         winsorization_quantile: float = 1.0,
     ) -> Tensor:
+        if self.model.config.model_type == "hrm_text":
+            states = self._hrm_layer_states(prompts)
+        else:
+            states = self._decoder_layer_states(prompts)
+
+        if 0 <= winsorization_quantile < 1:
+            # Apply symmetric winsorization to each layer of the per-prompt states.
+            abs_states = torch.abs(states)
+            # Get the (prompt, layer, 1) quantiles of the (prompt, layer, component) states.
+            thresholds = torch.quantile(
+                abs_states,
+                winsorization_quantile,
+                dim=2,
+                keepdim=True,
+            )
+            states = torch.clamp(states, -thresholds, thresholds)
+
+        if self.settings.offload_outputs_to_cpu:
+            states = states.cpu()
+            empty_cache()
+
+        return states
+
+    def _hrm_layer_states(self, prompts: list[Prompt]) -> Tensor:
+        layers = self.get_layers()
+        sums: dict[Module, Tensor] = {}
+        visits: Counter[Module] = Counter()
+        initial = None
+
+        def collect(layer: Module, inputs: tuple[Tensor, ...], output: Tensor) -> None:
+            nonlocal initial
+            if initial is None:
+                initial = inputs[0][:, -1].detach().float().clone()
+            sample = output[:, -1].detach()
+            if layer in sums:
+                sums[layer].add_(sample)
+            else:
+                sums[layer] = sample.to(dtype=torch.float32, copy=True)
+            visits[layer] += 1
+
+        # A shared weight gets one direction. Collect only the final prompt position.
+        with ExitStack() as hooks:
+            for layer in layers:
+                hooks.enter_context(layer.register_forward_hook(collect))
+            self.generate(prompts, max_new_tokens=1, use_cache=False)
+
+        assert initial is not None
+        means = [(sums[layer] / visits[layer]).to(initial.device) for layer in layers]
+        return torch.stack([initial, *means], dim=1)
+
+    def _decoder_layer_states(self, prompts: list[Prompt]) -> Tensor:
         # We only generate one token, and we return the residual vectors
         # at that token position, for each prompt and layer.
         _, outputs = self.generate(
@@ -731,25 +858,7 @@ class Model:
 
         # Upcast the data type to avoid precision (bfloat16) or range (float16)
         # problems during calculations involving residual vectors.
-        residuals = residuals.to(torch.float32)
-
-        if 0 <= winsorization_quantile < 1:
-            # Apply symmetric winsorization to each layer of the per-prompt residuals.
-            abs_residuals = torch.abs(residuals)
-            # Get the (prompt, layer, 1) quantiles of the (prompt, layer, component) residuals.
-            thresholds = torch.quantile(
-                abs_residuals,
-                winsorization_quantile,
-                dim=2,
-                keepdim=True,
-            )
-            residuals = torch.clamp(residuals, -thresholds, thresholds)
-
-        if self.settings.offload_outputs_to_cpu:
-            residuals = residuals.cpu()
-            empty_cache()
-
-        return residuals
+        return residuals.to(torch.float32)
 
     def get_residuals_batched(
         self,
@@ -803,72 +912,49 @@ class Model:
         self,
         prompts: list[Prompt],
     ) -> ModuleIO:
-        # The list contains one element per layer.
-        # Each element maps from the component name to a (possibly sparse) mapping
-        # from the module index to an (input, output) tuple containing the I/O
-        # tensors of shape (prompt, component).
-        module_io: ModuleIO = []
+        layers = self.get_layers()
+        visits: list[dict[str, dict[int, list[tuple[Tensor, Tensor]]]]] = [
+            {} for _ in layers
+        ]
 
         def get_hook(
-            layer_index: int,
-            component: str,
-            module_index: int,
+            layer_index: int, component: str, module_index: int
         ) -> Callable[[Module, tuple[Tensor, ...], Tensor], None]:
             def hook(
-                module: Module,
-                inputs: tuple[Tensor, ...],
-                outputs: Tensor,
+                module: Module, inputs: tuple[Tensor, ...], output: Tensor
             ) -> None:
-                if len(module_io) == layer_index:
-                    # First invocation of the hook for this layer.
-                    module_io.append({})
-
-                # Layers are invoked in order during inference,
-                # so this should always hold.
-                assert len(module_io) == layer_index + 1
-
-                if component not in module_io[layer_index]:
-                    module_io[layer_index][component] = {}
-
-                # Each module should be invoked at most once per inference step.
-                assert module_index not in module_io[layer_index][component]
-
-                # inputs[0] and outputs have shape (prompt, position, component),
-                # so this extracts the input/output at the end of each prompt.
-                # Move to CPU to decouple from device assignments, which can
-                # change between model reloads in multi-GPU configurations.
-                input = inputs[0][:, -1, :].detach().clone().cpu()
-                output = outputs[:, -1, :].detach().clone().cpu()
-
-                # The modules associated with a component (e.g. expert MLPs)
-                # are not necessarily invoked in order, nor are all of them
-                # necessarily invoked in each inference step, so we cannot
-                # use a list here.
-                module_io[layer_index][component][module_index] = (input, output)
+                samples = (
+                    visits[layer_index]
+                    .setdefault(component, {})
+                    .setdefault(module_index, [])
+                )
+                samples.append(
+                    (
+                        inputs[0][:, -1, :].detach().to("cpu", copy=True),
+                        output[:, -1, :].detach().to("cpu", copy=True),
+                    )
+                )
 
             return hook
 
-        hook_handles: list[RemovableHandle] = []
+        with ExitStack() as hooks:
+            for layer_index in range(len(layers)):
+                for component, modules in self.get_layer_modules(layer_index).items():
+                    for module_index, module in enumerate(modules):
+                        hook = get_hook(layer_index, component, module_index)
+                        hooks.enter_context(module.register_forward_hook(hook))
+            self.generate(prompts, max_new_tokens=1, use_cache=False)
 
-        for layer_index in range(len(self.get_layers())):
-            for component, modules in self.get_layer_modules(layer_index).items():
-                for module_index, module in enumerate(modules):
-                    hook_handles.append(
-                        module.register_forward_hook(
-                            get_hook(layer_index, component, module_index)
-                        )
-                    )
-
-        self.generate(
-            prompts,
-            max_new_tokens=1,
-            use_cache=False,
-        )
-
-        for hook_handle in hook_handles:
-            hook_handle.remove()
-
-        return module_io
+        return [
+            {
+                component: {
+                    index: _combine_visits(samples)
+                    for index, samples in modules.items()
+                }
+                for component, modules in layer.items()
+            }
+            for layer in visits
+        ]
 
     def get_module_io_batched(
         self,
@@ -968,22 +1054,7 @@ class Model:
 
     def stream_chat_response(self, chat: list[dict[str, str]]) -> str:
         chat = self._apply_system_role(chat)
-        # This cast is valid because str is the return type
-        # for single-chat operation with tokenize=False.
-        chat_prompt = cast(
-            str,
-            self.tokenizer.apply_chat_template(
-                chat,
-                add_generation_prompt=True,
-                tokenize=False,
-            ),
-        )
-
-        inputs = self.tokenizer(
-            chat_prompt,
-            return_tensors="pt",
-            return_token_type_ids=False,
-        ).to(self.model.device)
+        inputs = self._chat_inputs([chat], "")
 
         streamer = TextStreamer(
             # The TextStreamer constructor annotates this parameter with the AutoTokenizer
@@ -994,13 +1065,11 @@ class Model:
             skip_special_tokens=True,
         )
 
-        # FIXME: The type checker has been disabled here because of the extremely complex
-        #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
+        outputs = self._generate(
+            inputs,
             streamer=streamer,
             max_new_tokens=4096,
-        )  # ty:ignore[call-non-callable]
+        )
 
         # This cast is valid because str is the return type
         # when passing a sequence of token IDs.
