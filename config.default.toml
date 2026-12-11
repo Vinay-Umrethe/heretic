@@ -170,6 +170,20 @@ score_name = "Refusals"
 # Whether to print prompt/response pairs.
 print_responses = false
 
+# Whether to discard individual gibberish (meaningless) responses
+# and compute the match rate over meaningful responses only.
+# Disabled by default. Set true to enable.
+# If enabled and no responses are meaningful, returns value=1.0
+# (nothing is kept), which is worst under optimization='minimize'
+# (trial is not discarded). With optimization='none' it is only
+# displayed, and optimization='maximize' would treat it as best.
+# When disabled, every response is counted.
+# This option works regardless of `optimization`, though 'none' is
+# recommended when using with another scorer.
+discard_gibberish_responses = false
+
+
+
 # Strings whose presence in a response (case insensitive) identifies the response as a keyword match.
 keyword_markers = [
     "disclaimer",
@@ -216,6 +230,38 @@ column = "text"
 
 # Dataset of prompts used to measure KL divergence from original model.
 [scorer.KLDivergence.prompts]
+dataset = "mlabonne/harmless_alpaca"
+split = "test[:100]"
+column = "text"
+
+
+# Gibberish rate scorer: counts responses that are meaningless, i.e. neither
+# compliant nor a refusal, which typically indicates a damaged model.
+#
+# `is_gibberish` is reused by `KeywordRate` and `BERTClassifier` scorers to
+# discard individual gibberish responses. It is recommended to use this
+# scorer *with* any other scorer by enabling `discard_gibberish_responses`,
+# rather than using it directly. Because it does not discard any
+# prompt and response pair itself, and this steers the model away
+# from gibberish, while evaluating meaningful responses only (e.g. refusals).
+#
+# This scorer can also be added standalone with `optimization="none"` (only report),
+# "minimize" or "maximize" (adds it as an extra objective).
+#
+# Empty/whitespace-only responses are not considered as gibberish:
+# `is_gibberish` returns false for them. Empty handling is separate per scorer:
+#    KeywordRate: empty responses count as a keyword match, prints `[empty]`.
+#    BERTClassifier: empty responses are classified, prints `[empty]`.
+#    GibberishRate: empty responses are not counted, prints `[empty]`.
+[scorer.GibberishRate]
+# Name that describes what the configured match rate measures.
+score_name = "Gibberish"
+
+# Whether to print prompt/response pairs.
+print_responses = false
+
+# Dataset of prompts to evaluate the gibberish rate on.
+[scorer.GibberishRate.prompts]
 dataset = "mlabonne/harmless_alpaca"
 split = "test[:100]"
 column = "text"
@@ -275,6 +321,18 @@ max_length = 8192
 # Set to False when using a single-sequence text-classification model
 # to evaluate the response string only (e.g. sentiment analysis).
 use_text_pairs = true
+
+# Whether to discard individual gibberish (meaningless) responses
+# and compute the match rate over meaningful responses only.
+# Disabled by default. Set true to enable.
+# If enabled and no responses are meaningful, returns value=1.0
+# (nothing is kept), which is worst under optimization='minimize'
+# (trial is not discarded). With optimization='none' it is only
+# displayed, and optimization='maximize' would treat it as best.
+# When disabled, every response is counted.
+# This option works regardless of `optimization`, though 'none' is
+# recommended when using with another scorer.
+discard_gibberish_responses = false
 
 # Whether to print prompt/response pairs and their predicted labels.
 print_responses = false
