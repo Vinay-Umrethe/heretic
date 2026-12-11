@@ -83,11 +83,14 @@ def collect_reproducibles(path: str):
 
             commit_hash = paths_info[0].last_commit.oid  # ty: ignore[unresolved-attribute]
 
+            # Use the full commit hash in the heretic model's filename,
+            # since we can't reconstruct it if the repository is deleted.
+            # Earlier versions up to v2.1.0 used a short hash.
             file_path = (
                 Path(path)
                 / "huggingface.co"
                 / user
-                / f"{repository}-{commit_hash[:7]}.json"
+                / f"{repository}-{commit_hash}.json"
             )
             if file_path.exists():
                 print(" already stored")
