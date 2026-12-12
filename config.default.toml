@@ -1,6 +1,11 @@
 # Rename this file to config.toml, place it in the working directory
 # that you run Heretic from, and edit the configuration to your liking.
 
+# Optional Hugging Face commit hash for the base model. By default, Heretic
+# resolves the current commit when loading the model and records it in the
+# checkpoint so that resuming the run uses the same revision.
+# model_commit = "<commit-hash>"
+
 # List of PyTorch dtypes to try when loading model tensors.
 # If loading with a dtype fails, the next dtype in the list will be tried.
 dtypes = [

@@ -68,7 +68,7 @@ import questionary
 import rich.traceback
 import torch
 import transformers
-from huggingface_hub import HfApi, ModelCard, ModelCardData
+from huggingface_hub import HfApi, ModelCardData
 from lm_eval.models.huggingface import HFLM
 from optuna import Trial, TrialPruned
 from optuna.exceptions import ExperimentalWarning
@@ -88,7 +88,7 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
-from .model import Model, get_model_class
+from .model import Model
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
 from .reproduce import (
@@ -107,6 +107,7 @@ from .utils import (
     is_dataset_specification_reproducible,
     is_hf_path,
     iter_single_datasets,
+    load_base_model_card,
     load_prompts,
     print,
     print_memory_usage,
@@ -145,7 +146,7 @@ def obtain_export_strategy(
             # These are expected and harmless since we're only inspecting model structure, not running inference.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                meta_model = get_model_class(settings.model).from_pretrained(
+                meta_model = model.base_model_class.from_pretrained(
                     settings.model,
                     device_map="meta",
                     torch_dtype=torch.bfloat16,
@@ -1179,18 +1180,15 @@ def run():
                             if strategy is None:
                                 continue
 
-                            # Reproducibility requires that the model and all datasets
-                            # are available on the Hugging Face Hub (not local paths),
-                            # that all datasets are pinned to a commit (an unpinned
-                            # dataset was likely loaded from a local cache), and that
-                            # only built-in plugins are used (external plugins cannot
-                            # be resolved when reproducing).
+                            # Reproduction requires pinned Hub revisions of the base
+                            # model and all datasets, and built-in plugins only.
                             dataset_specifications: list[DatasetSpecification] = [
                                 *evaluator.get_dataset_specifications(),
                                 *modifier.get_dataset_specifications(),
                             ]
                             is_reproducible = (
                                 is_hf_path(settings.model)
+                                and model.revision_pinned
                                 and all(
                                     is_dataset_specification_reproducible(specification)
                                     for specification in dataset_specifications
@@ -1269,21 +1267,9 @@ def run():
                                         token=token,
                                     )
 
-                            if is_hf_path(settings.model):
-                                card = ModelCard.load(settings.model)
-                            else:
-                                card_path = (
-                                    Path(settings.model)
-                                    / huggingface_hub.constants.REPOCARD_NAME
-                                )
-                                if card_path.exists():
-                                    card = ModelCard.load(card_path)
-                                else:
-                                    card = None
-
+                            card = load_base_model_card(settings)
                             if card is not None:
-                                if card.data is None:
-                                    card.data = ModelCardData()
+                                assert isinstance(card.data, ModelCardData)
                                 if card.data.tags is None:
                                     card.data.tags = []
                                 if "heretic" not in card.data.tags:
