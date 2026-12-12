@@ -8,6 +8,7 @@ import shutil
 from dataclasses import asdict
 from enum import IntEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 from urllib.request import urlopen
 
@@ -99,10 +100,16 @@ def collect_reproducibles(path: str):
             cache_path = hf_hub_download(
                 model.id,
                 "reproduce/reproduce.json",
+                revision=commit_hash,
             )
 
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(cache_path, file_path)
+            # A later run treats the final filename as proof of a completed copy.
+            # Stage on the same filesystem so the rename is atomic.
+            with TemporaryDirectory(dir=file_path.parent) as directory:
+                staged = Path(directory) / "manifest.tmp"
+                shutil.copyfile(cache_path, staged)
+                staged.replace(file_path)
             print(" [green]downloaded[/]")
 
             downloaded += 1
