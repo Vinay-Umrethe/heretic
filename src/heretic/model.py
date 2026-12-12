@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, TypeAlias, cast
 
 import torch
+from huggingface_hub import ResolvedRevision
 from peft import LoraConfig, PeftModel, get_peft_model
 from torch import FloatTensor, LongTensor, Tensor
 from torch.nn import Module, ModuleList
@@ -27,18 +28,20 @@ from transformers import (
 from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
+from transformers.utils import resolve_revision
 
 from .config import QuantizationMethod, Settings
 from .system import empty_cache
-from .utils import Prompt, batchify, format_exception, print
+from .utils import Prompt, batchify, format_exception, is_hf_path, print
 
 
 def get_model_class(
     model: str,
+    revision: str | None = None,
 ) -> type[AutoModelForImageTextToText] | type[AutoModelForCausalLM]:
-    configs = PretrainedConfig.get_config_dict(model)
+    config, _ = PretrainedConfig.get_config_dict(model, revision=revision)
 
-    if any(("vision_config" in config) for config in configs):
+    if "vision_config" in config:
         return AutoModelForImageTextToText
     else:
         return AutoModelForCausalLM
@@ -145,12 +148,29 @@ class Model:
         self.settings = settings
         self.needs_reload = False
 
+        print()
+        print(f"Loading model [bold]{settings.model}[/]...")
+
+        # Resolve once across all from_pretrained calls, including later reloads.
+        # ResolvedRevision is a str whose *string value* is the original ref
+        # (often "main"). Store the immutable commit in the checkpoint instead.
+        self.base_model_id = settings.model
+        revision = resolve_revision(settings.model, settings.model_commit)
+        if isinstance(revision, ResolvedRevision):
+            settings.model_commit = revision.resolved
+            self.revision_pinned = True
+        else:
+            self.revision_pinned = False
+            if is_hf_path(settings.model):
+                print(
+                    "[yellow]Warning: Could not pin the base model commit. "
+                    "Reproducibility information will be unavailable.[/]"
+                )
+
         self.revision_kwargs = {}
         if settings.model_commit is not None:
             self.revision_kwargs["revision"] = settings.model_commit
-
-        print()
-        print(f"Loading model [bold]{settings.model}[/]...")
+        self.base_model_class = get_model_class(settings.model, **self.revision_kwargs)
 
         # PreTrainedTokenizerBase is the "base class for all tokenizer backends"
         # according to the documentation.
@@ -164,7 +184,7 @@ class Model:
 
         # Multimodal models have a processor we'll want to save.
         self.processor = None
-        if get_model_class(settings.model) == AutoModelForImageTextToText:
+        if self.base_model_class == AutoModelForImageTextToText:
             self.processor = AutoProcessor.from_pretrained(
                 settings.model,
                 **self.revision_kwargs,
@@ -205,7 +225,7 @@ class Model:
                 if quantization_config is not None:
                     extra_kwargs["quantization_config"] = quantization_config
 
-                self.model = get_model_class(settings.model).from_pretrained(
+                self.model = self.base_model_class.from_pretrained(
                     settings.model,
                     dtype=dtype,
                     device_map=settings.device_map,
@@ -301,6 +321,7 @@ class Model:
         target_modules = sorted(target_modules_set)
 
         self.peft_config = LoraConfig(
+            revision=self.settings.model_commit,
             r=lora_rank,
             target_modules=target_modules,
             lora_alpha=lora_rank,  # Apply adapter at full strength.
@@ -366,7 +387,7 @@ class Model:
 
             # Load base model in full precision on CPU to avoid VRAM issues
             print("* Loading base model on CPU (this may take a while)...")
-            base_model = get_model_class(self.settings.model).from_pretrained(
+            base_model = self.base_model_class.from_pretrained(
                 self.settings.model,
                 torch_dtype=self.model.dtype,
                 device_map="cpu",
@@ -436,7 +457,15 @@ class Model:
         if quantization_config is not None:
             extra_kwargs["quantization_config"] = quantization_config
 
-        self.model = get_model_class(self.settings.model).from_pretrained(
+        # --evaluate-model can switch to a different repository, where the
+        # base model's commit and architecture do not apply.
+        if self.settings.model == self.base_model_id:
+            model_class = self.base_model_class
+            extra_kwargs.update(self.revision_kwargs)
+        else:
+            model_class = get_model_class(self.settings.model)
+
+        self.model = model_class.from_pretrained(
             self.settings.model,
             dtype=self.dtype,
             device_map=self.settings.device_map,
@@ -444,7 +473,6 @@ class Model:
             trust_remote_code=True
             if self.settings.model in self.trusted_models
             else None,
-            **self.revision_kwargs,
             **extra_kwargs,
         )
 
