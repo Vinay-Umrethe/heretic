@@ -25,6 +25,12 @@ for stream in (sys.stdout, sys.stderr):
 
 
 from .config import Settings
+from .save_verify import (
+    TensorNameVerification,
+    partition_missing_names,
+    resolve_source_checkpoint_directory,
+    verify_saved_tensor_names,
+)
 
 
 def _is_help_invocation() -> bool:
@@ -112,6 +118,89 @@ from .utils import (
     print_memory_usage,
     upload_reproduce_folder,
 )
+
+
+def _format_tensor_names(names: frozenset[str]) -> str:
+    """Format a set of tensor names for an error message, capped at a few examples."""
+    sample = ", ".join(sorted(names)[:5])
+
+    if len(names) > 5:
+        sample += f" (+{len(names) - 5} more)"
+
+    return sample
+
+
+def _verify_exported_tensor_names(
+    settings: Settings,
+    save_directory: Path,
+    model_tensor_names: set[str] | None = None,
+) -> None:
+    """
+    Verify that the exported safetensors contain exactly the tensors of the source
+    checkpoint.
+
+    Heretic only rewrites tensor values, never renames tensors, so any missing or
+    unexpected tensor name means the export is corrupted. This can happen due to
+    transformers serialization bugs (e.g. renamed or silently dropped MXFP4 expert
+    weights, see https://github.com/p-e-w/heretic/pull/211) that benchmarks cannot
+    detect because they run against the in-memory model before saving.
+
+    When the names the loaded model holds are provided, source tensors that the
+    model class itself does not define (legitimately dropped by transformers at
+    load time, e.g. auxiliary MTP tensors) are excused with a printed note instead
+    of failing the export.
+    """
+    source_directory = resolve_source_checkpoint_directory(
+        settings.model,
+        settings.model_commit,
+    )
+
+    if source_directory is None:
+        print(
+            "[yellow]Could not find the source checkpoint locally; "
+            "skipping tensor name verification.[/]"
+        )
+        return
+
+    verification = verify_saved_tensor_names(save_directory, source_directory)
+
+    if verification is None:
+        print(
+            "[yellow]Did not find any safetensors files; "
+            "skipping tensor name verification.[/]"
+        )
+        return
+
+    if model_tensor_names and not verification.ok:
+        corruption_missing, load_dropped = partition_missing_names(
+            verification.missing, model_tensor_names
+        )
+
+        if load_dropped:
+            print(
+                f"[yellow]Ignoring [bold]{len(load_dropped)}[/] tensor(s) that transformers"
+                " dropped when loading the source checkpoint (the model class does not"
+                " define them; this is not export corruption):"
+                f" {_format_tensor_names(load_dropped)}.[/]"
+            )
+            verification = TensorNameVerification(
+                corruption_missing, verification.extra
+            )
+
+    if verification.ok:
+        print("[green]Verified that saved tensors exactly match source checkpoint.[/]")
+        return
+
+    raise Exception(
+        "The saved model does not contain the same tensors as the source checkpoint."
+        " Heretic only rewrites tensor values, it never renames tensors, so this"
+        " indicates corruption during export (a known class of transformers"
+        " serialization bugs that benchmarks cannot detect)."
+        f" Missing from saved files ({len(verification.missing)}):"
+        f" {_format_tensor_names(verification.missing)}."
+        f" Unexpected in saved files ({len(verification.extra)}):"
+        f" {_format_tensor_names(verification.extra)}."
+    )
 
 
 def obtain_export_strategy(
@@ -1141,6 +1230,20 @@ def run():
                                     reset_trial_model()
 
                             print(f"Model saved to [bold]{save_directory}[/].")
+
+                            if settings.verify_saved_tensors:
+                                if strategy == ExportStrategy.ADAPTER:
+                                    print(
+                                        "Skipping tensor name verification for LoRA"
+                                        " adapter exports (adapter tensors are expected"
+                                        " to differ from the source checkpoint's)."
+                                    )
+                                else:
+                                    _verify_exported_tensor_names(
+                                        settings,
+                                        Path(save_directory),
+                                        model.get_state_tensor_names(),
+                                    )
 
                             if reproduction_mode:
                                 print("Verifying hashes of weight files...")

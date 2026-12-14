@@ -102,6 +102,12 @@ modified_model_type = "decensored"
 # Maximum size for individual safetensors files generated when exporting a model.
 max_shard_size = "5GB"
 
+# Verify after saving a merged model that the exported safetensors files contain exactly
+# the tensor names of the source checkpoint (Heretic only rewrites tensor values, never
+# renames them). Detects export corruption from known transformers serialization bugs.
+# No-op for adapter exports. Requires the source checkpoint to be available locally.
+verify_saved_tensors = false
+
 # Tags to add to the Hugging Face repository when uploading the model.
 upload_tags = [
     "uncensored",

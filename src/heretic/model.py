@@ -478,6 +478,28 @@ class Model:
         # Text-only models.
         return model.model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
 
+    def get_state_tensor_names(self) -> set[str]:
+        """
+        Names of all tensors the loaded model actually holds (parameters + buffers).
+
+        Used by post-save verification to distinguish export corruption from
+        tensors transformers dropped when loading the source checkpoint (tensors
+        the model class does not define, e.g. auxiliary-module weights).
+        """
+        assert self.model is not None
+
+        # The loaded sub-tree is an `Any` because the model class varies with the
+        # config; verification happens at run time inside the callers.
+        model: Any = self.model
+
+        # Unwrap PeftModel (always true after the LoRA adapters are applied).
+        if isinstance(model, PeftModel):
+            model = model.base_model.model
+
+        return {name for name, _ in model.named_parameters()} | {
+            name for name, _ in model.named_buffers()
+        }
+
     def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
         layer = self.get_layers()[layer_index]
 

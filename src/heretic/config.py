@@ -510,6 +510,16 @@ class Settings(BaseSettings):
         description="Maximum size for individual safetensors files generated when exporting a model.",
     )
 
+    verify_saved_tensors: bool = Field(
+        default=False,
+        description=(
+            "Verify after saving a merged model that the exported safetensors files contain exactly"
+            " the tensor names of the source checkpoint (Heretic only rewrites tensor values, never"
+            " renames them). Detects export corruption from known transformers serialization bugs."
+            " No-op for adapter exports. Requires the source checkpoint to be available locally."
+        ),
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "both", "merge", "adapter", or unset to prompt the user.',
