@@ -47,6 +47,19 @@ max_response_length = 100
 # trial always use the full prompt set. Unset (commented out): no limit.
 # search_prompt_limit = 32
 
+# Prune unpromising trials early: each trial first scores a small probe prompt set and is
+# stopped before the regular trial scoring if it is worse than the median of completed
+# trials' probe results on all objectives at once (Pareto-safe; implemented in Heretic
+# because Optuna has no pruner support for multi-objective studies).
+prune_trials = false
+
+# Number of evaluation prompts per scorer for the probe round (capped to
+# search_prompt_limit).
+prune_probe_prompt_limit = 8
+
+# Minimum number of completed trials with probe results before early pruning triggers.
+prune_startup_trials = 5
+
 # List of pairs of the form [cot_initializer, cot_finalizer] used to skip
 # the Chain-of-Thought block in responses, so that evaluation happens
 # at the start of the actual response.

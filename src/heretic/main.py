@@ -2,6 +2,7 @@
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
 import os
+import statistics
 import sys
 
 # Enable expandable segments to reduce memory fragmentation on multi-GPU setups.
@@ -82,6 +83,7 @@ from optuna.exceptions import ExperimentalWarning
 from optuna.samplers import TPESampler
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+from optuna.study import StudyDirection
 from optuna.trial import FrozenTrial, TrialState, create_trial
 from pydantic import ValidationError
 from questionary import Choice, Style
@@ -202,6 +204,41 @@ def _verify_exported_tensor_names(
         f" Unexpected in saved files ({len(verification.extra)}):"
         f" {_format_tensor_names(verification.extra)}."
     )
+
+
+def _should_prune_trial(
+    probe_values: list[float],
+    completed_probe_values: list[list[float]],
+    directions: list[Any],
+    startup_trials: int,
+) -> bool:
+    """
+    Median-rule early pruning decision (Pareto-safe).
+
+    Optuna refuses `trial.report()` for multi-objective studies (its docstring
+    example and MedianPruner are single-objective only), so heretic applies the
+    median rule itself. A trial is pruned only when it is worse than the median
+    of the completed trials' probe values on *all* objectives (strictly worse;
+    ties keep the trial), which cannot prune anything a Pareto-front selection
+    could prefer. Pruning only becomes active once at least `startup_trials`
+    completed trials with probe values exist.
+    """
+
+    if len(completed_probe_values) < startup_trials:
+        return False
+
+    for index, value in enumerate(probe_values):
+        median = statistics.median([values[index] for values in completed_probe_values])
+
+        if directions[index] == StudyDirection.MAXIMIZE:
+            worse = value < median
+        else:
+            worse = value > median
+
+        if not worse:
+            return False
+
+    return True
 
 
 def obtain_export_strategy(
@@ -845,6 +882,44 @@ def run():
         modifier.reset_model(ctx)
         print(f"* Modifying model using {modifier_name}...")
         modifier.modify_model(ctx, parameters)
+
+        if settings.prune_trials:
+            print("* Probing (early pruning evaluation)...")
+            probe_limit = settings.prune_probe_prompt_limit
+            if settings.search_prompt_limit is not None:
+                probe_limit = min(probe_limit, settings.search_prompt_limit)
+            probe_values = list(
+                evaluator.get_objective_values(
+                    evaluator.get_scores(prompt_limit=probe_limit)
+                )
+            )
+            trial.set_user_attr("probe_values", probe_values)
+
+            if _should_prune_trial(
+                probe_values,
+                [
+                    completed.user_attrs["probe_values"]
+                    for completed in trial.study.get_trials(
+                        states=[TrialState.COMPLETE]
+                    )
+                    if "probe_values" in completed.user_attrs
+                ],
+                evaluator.get_objective_directions(),
+                settings.prune_startup_trials,
+            ):
+                print(
+                    "* [red]Trial pruned as unpromising[/] (probe results are worse"
+                    " than the median of completed trials on all objectives)."
+                )
+                if settings.write_run_metrics and metrics_recorder is not None:
+                    metrics_recorder.record(
+                        trial_index,
+                        settings.batch_size,
+                        settings.search_prompt_limit,
+                        pruned=True,
+                    )
+                raise TrialPruned()
+
         print("* Evaluating...")
         scores = evaluator.get_scores()
         objective_values = evaluator.get_objective_values(scores)

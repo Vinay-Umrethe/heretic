@@ -324,6 +324,34 @@ class Settings(BaseSettings):
         ),
     )
 
+    prune_trials: bool = Field(
+        default=False,
+        description=(
+            "Prune unpromising optimization trials early: before the regular trial scoring, each"
+            " trial first scores a small probe prompt set; if its results are worse than the"
+            " median of the completed trials' probe results on all objectives at once"
+            " (Pareto-safe median rule), the trial is stopped before full scoring."
+            " Implemented in heretic because Optuna does not support intermediate reporting"
+            " (and therefore no pruners) for multi-objective studies."
+        ),
+    )
+
+    prune_probe_prompt_limit: PositiveInt = Field(
+        default=8,
+        description=(
+            "Number of evaluation prompts per scorer for the probe round when prune_trials is"
+            " enabled. Automatically capped to search_prompt_limit."
+        ),
+    )
+
+    prune_startup_trials: PositiveInt = Field(
+        default=5,
+        description=(
+            "Minimum number of completed trials with probe results before early pruning"
+            " triggers."
+        ),
+    )
+
     response_prefix: str | None = Field(
         default=None,
         description=(
