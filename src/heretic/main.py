@@ -241,6 +241,26 @@ def _should_prune_trial(
     return True
 
 
+def _available_ram_bytes() -> int:
+    """Current amount of RAM available to start new work, in bytes."""
+    import psutil
+
+    return int(psutil.virtual_memory().available)
+
+
+def _merge_ram_requirement_bytes(memory_footprint_bytes: int) -> float:
+    """
+    Estimate the RAM a quantized merge needs, from the model's bf16 meta-device
+    footprint.
+
+    The 1.5x factor reproduces the rule of thumb that upstream prints (
+    "approximately 3x the parameter count in GB RAM": 3 GB/param is 1.5x the
+    number of bytes of bf16 weights, e.g. a 27 B model -> ~80 GB, 9.65 B ->
+    ~29 GB), so the estimate and the printed fallback agree.
+    """
+    return memory_footprint_bytes * 1.5
+
+
 def obtain_export_strategy(
     settings: Settings,
     model: Model,
@@ -251,9 +271,16 @@ def obtain_export_strategy(
     Returns an export strategy, or None if cancelled.
     """
 
-    if (
-        settings.quantization == QuantizationMethod.BNB_4BIT
-        and settings.export_strategy is None
+    memory_short = False
+    required_bytes: float | None = None
+    available_bytes: int | None = None
+
+    if settings.quantization == QuantizationMethod.BNB_4BIT and (
+        settings.export_strategy is None
+        or (
+            settings.merge_ram_check
+            and settings.export_strategy == ExportStrategy.MERGE
+        )
     ):
         print()
         print(
@@ -286,9 +313,22 @@ def obtain_export_strategy(
                 print(
                     f"[yellow]Estimated RAM required (excluding overhead): [bold]~{footprint_gb:.2f} GB[/][/]"
                 )
+
+                required_bytes = _merge_ram_requirement_bytes(footprint_bytes)
+                available_bytes = _available_ram_bytes()
+                memory_short = required_bytes > available_bytes
+
+                if memory_short:
+                    print(
+                        f"[red]Only [bold]{available_bytes / (1024**3):.1f} GB[/] of RAM is available,"
+                        f" but merging needs ~[bold]{required_bytes / (1024**3):.1f} GB[/]."
+                        " Exporting the LoRA adapter instead is recommended.[/]"
+                    )
         except Exception:
             # Fallback if meta loading fails (e.g. owing to custom model code
             # or bitsandbytes quantization config issues on the meta device).
+            # Without a numeric estimate the RAM gate cannot enforce anything,
+            # so it stays off; the user sees the rule of thumb instead.
             print(
                 "[yellow]Rule of thumb: You need approximately 3x the parameter count in GB RAM.[/]"
             )
@@ -298,7 +338,7 @@ def obtain_export_strategy(
 
         print()
 
-    return ask_if_unset(
+    strategy = ask_if_unset(
         settings.export_strategy,
         questionary.select(
             "How do you want to export the model?",
@@ -322,13 +362,36 @@ def obtain_export_strategy(
                     value=ExportStrategy.MERGE,
                 ),
                 Choice(
-                    title="Export the LoRA adapter only (can be merged later)",
+                    title="Export the LoRA adapter only (can be merged later)"
+                    + (
+                        " [bold][RECOMMENDED: not enough free RAM to merge][/]"
+                        if memory_short
+                        else ""
+                    ),
                     value=ExportStrategy.ADAPTER,
                 ),
             ],
             style=Style([("highlighted", "reverse")]),
         ),
     )
+
+    if (
+        settings.merge_ram_check
+        and memory_short
+        and required_bytes is not None
+        and available_bytes is not None
+        and strategy == ExportStrategy.MERGE
+    ):
+        print()
+        print(
+            "[red]Refusing to merge (merge_ram_check is enabled):"
+            f" ~[bold]{required_bytes / (1024**3):.1f} GB[/] RAM would be required but only"
+            f" [bold]{available_bytes / (1024**3):.1f} GB[/] is available."
+            " Export the LoRA adapter, free up RAM, or disable merge_ram_check to merge anyway.[/]"
+        )
+        return None
+
+    return strategy
 
 
 def _decide_what_to_export(strategy: ExportStrategy) -> tuple[bool, bool]:

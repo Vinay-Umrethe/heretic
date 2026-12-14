@@ -566,6 +566,16 @@ class Settings(BaseSettings):
         ),
     )
 
+    merge_ram_check: bool = Field(
+        default=False,
+        description=(
+            "Before merging a 4-bit quantized model, compare the estimated RAM requirement of the"
+            " merge (the entire base model is dequantized into system RAM) with the RAM that is"
+            " actually available. If it doesn't fit, recommend exporting the LoRA adapter instead"
+            " and refuse the merge. Prevents system freezes; disable to merge anyway."
+        ),
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "both", "merge", "adapter", or unset to prompt the user.',
