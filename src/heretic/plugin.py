@@ -6,6 +6,9 @@ import importlib.util
 import inspect
 import sys
 import types
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import ModuleType
 from typing import (
@@ -28,6 +31,18 @@ from .model import Model
 from .utils import Prompt, deep_merge_dicts, load_prompts
 
 T = TypeVar("T")
+
+# The context currently evaluating scorers, used by PromptView to apply
+# context-specific prompt limits. contextvars keeps this safe under threads
+# and async usage; it is only ever set inside `Context.active()` blocks.
+_ACTIVE_CONTEXT: ContextVar["Context | None"] = ContextVar(
+    "heretic_active_context", default=None
+)
+
+
+def _active_prompt_limit() -> int | None:
+    active = _ACTIVE_CONTEXT.get()
+    return active._prompt_limit if active is not None else None
 
 
 def get_plugin_namespace(
@@ -156,22 +171,91 @@ def load_plugin(
     return plugin_cls
 
 
+class PromptView(Sequence[Prompt]):
+    """
+    A list-like view of evaluation prompts that respects the *active context's*
+    prompt limit.
+
+    Subclasses `collections.abc.Sequence` (len + getitem) so the entire codebase
+    and third-party plugins can treat it as a read-only prompt list.
+
+    Scorers load their prompts once (during `init`) and reuse them for the
+    baseline, every trial, and the final scoring. Trials may run with a reduced
+    prompt budget (`search_prompt_limit`), while the baseline and the scoring of
+    the selected trial must always use the full set. The same view object serves
+    both cases: while a context that limits prompts is active, its length,
+    iteration and indexing see only the first `limit` prompts; outside such a
+    context (or when the active context has no limit) they see all prompts.
+    """
+
+    def __init__(self, prompts: list[Prompt]) -> None:
+        self._prompts = prompts
+
+    def _effective(self) -> list[Prompt]:
+        limit = _active_prompt_limit()
+        return self._prompts[:limit] if limit is not None else self._prompts
+
+    def __len__(self) -> int:
+        return len(self._effective())
+
+    def __iter__(self) -> Iterator[Prompt]:
+        return iter(self._effective())
+
+    def __getitem__(self, index: int | slice) -> Any:
+        return self._effective()[index]
+
+
 class Context:
     """
     Runtime context passed to plugins.
     Acts as a quasi-API for plugins to access Heretic functionality.
     """
 
-    def __init__(self, settings: HereticSettings, model: Model) -> None:
+    def __init__(
+        self,
+        settings: HereticSettings,
+        model: Model,
+        prompt_limit: int | None = None,
+    ) -> None:
         self._model = model
         self._settings = settings
+        self._prompt_limit = prompt_limit
         self._responses_cache: dict[tuple[tuple[str, str], ...], list[str]] = {}
+
+    @contextmanager
+    def active(self) -> Iterator[None]:
+        """
+        Mark this context as the one evaluating scorers, so prompt views loaded
+        through it see the context's prompt limit. Nesting is supported.
+        """
+        token = _ACTIVE_CONTEXT.set(self)
+        try:
+            yield
+        finally:
+            _ACTIVE_CONTEXT.reset(token)
+
+    def _resolve_prompts(self, prompts: Sequence[Prompt]) -> list[Prompt]:
+        """
+        Turn any prompt sequence (full lists or PromptView) into the plain list
+        that this context should actually evaluate.
+        """
+        if isinstance(prompts, PromptView):
+            resolved = prompts._prompts
+        else:
+            resolved = list(prompts)
+
+        return (
+            resolved[: self._prompt_limit]
+            if self._prompt_limit is not None
+            else resolved
+        )
 
     def _cache_key(self, prompts: list[Prompt]) -> tuple[tuple[str, str], ...]:
         return tuple((p.system, p.user) for p in prompts)
 
-    def get_responses(self, prompts: list[Prompt]) -> list[str]:
+    def get_responses(self, prompts: Sequence[Prompt]) -> list[str]:
         """Get model responses (cached within this context)."""
+        prompts = self._resolve_prompts(prompts)
         key = self._cache_key(prompts)
         if key not in self._responses_cache:
             self._responses_cache[key] = self._model.get_responses_batched(
@@ -179,11 +263,11 @@ class Context:
             )
         return self._responses_cache[key]
 
-    def get_logits(self, prompts: list[Prompt]) -> Tensor:
-        return self._model.get_logits_batched(prompts)
+    def get_logits(self, prompts: Sequence[Prompt]) -> Tensor:
+        return self._model.get_logits_batched(self._resolve_prompts(prompts))
 
-    def get_residuals(self, prompts: list[Prompt]) -> Tensor:
-        return self._model.get_residuals_batched(prompts)
+    def get_residuals(self, prompts: Sequence[Prompt]) -> Tensor:
+        return self._model.get_residuals_batched(self._resolve_prompts(prompts))
 
     def get_model(self) -> Model:
         """
@@ -192,8 +276,8 @@ class Context:
         """
         return self._model
 
-    def load_prompts(self, specification: DatasetSpecification) -> list[Prompt]:
-        return load_prompts(self._settings, specification)
+    def load_prompts(self, specification: DatasetSpecification) -> PromptView:
+        return PromptView(load_prompts(self._settings, specification))
 
 
 class Plugin:

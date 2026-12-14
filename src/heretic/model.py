@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any, TypeAlias, cast
@@ -802,9 +802,11 @@ class Model:
 
     def get_residuals_mean(
         self,
-        prompts: list[Prompt],
+        prompts: Sequence[Prompt],
         winsorization_quantile: float = 1.0,
     ) -> Tensor:
+        # Accept any prompt sequence (e.g. a PromptView) and normalize to a list.
+        prompts = list(prompts)
         if not prompts:
             raise ValueError("prompts must not be empty")
 
@@ -904,8 +906,10 @@ class Model:
 
     def get_module_io_batched(
         self,
-        prompts: list[Prompt],
+        prompts: Sequence[Prompt],
     ) -> ModuleIO:
+        # Accept any prompt sequence (e.g. a PromptView) and normalize to a list.
+        prompts = list(prompts)
         # Aggregating batch results is more complicated for module I/O
         # than for other get_*_batched methods, because the structure of the results
         # might differ between batches, as whether individual modules activate

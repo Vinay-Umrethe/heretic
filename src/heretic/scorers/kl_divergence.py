@@ -58,7 +58,11 @@ class KLDivergence(Scorer):
 
         kl_divergence = F.kl_div(
             logprobs,
-            self._baseline_logprobs,
+            # Under a search prompt limit, the current logits are the first N
+            # prompts; the baseline logits were captured in the same order, so
+            # comparing slices keeps the two aligned. Without a limit the slice
+            # is a no-op.
+            self._baseline_logprobs[: logprobs.size(0)],
             reduction="batchmean",
             log_target=True,
         ).item()

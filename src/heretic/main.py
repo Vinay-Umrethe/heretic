@@ -868,7 +868,11 @@ def run():
         print_memory_usage()
 
         if settings.write_run_metrics and metrics_recorder is not None:
-            metrics_recorder.record(trial_index, settings.batch_size)
+            metrics_recorder.record(
+                trial_index,
+                settings.batch_size,
+                settings.search_prompt_limit,
+            )
 
         return objective_values
 
@@ -881,6 +885,15 @@ def run():
             raise TrialPruned()
 
     # Derive objective info from the configured scorers.
+    if settings.search_prompt_limit is not None:
+        print()
+        print(
+            "[yellow]Optimization trials will score each scorer with at most"
+            f" [bold]{settings.search_prompt_limit}[/] evaluation prompts."
+            " The baseline and the final score of the selected trial use the full"
+            " prompt set.[/]"
+        )
+
     objective_names = evaluator.get_objective_names()
     directions = evaluator.get_objective_directions()
 
@@ -1146,6 +1159,17 @@ def run():
                 modifier.modify_model(ctx, parameters)
 
             reset_trial_model()
+
+            if settings.search_prompt_limit is not None:
+                print()
+                print(
+                    "* Re-scoring the selected trial with the [bold]full[/] prompt set"
+                    " (trial scores were computed with at most"
+                    f" [bold]{settings.search_prompt_limit}[/] prompts)..."
+                )
+                scores = evaluator.get_scores(full_prompt_set=True)
+                for name, score in scores:
+                    print(f"  * [bold]{name}:[/] [green]{score.rich_display}[/]")
 
             action_loop_active = True
 

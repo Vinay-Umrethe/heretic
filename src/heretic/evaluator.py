@@ -59,7 +59,12 @@ class Evaluator:
 
         # Resolve plugin classes from names and validate.
         for config in scorer_configs:
-            scorer_cls = load_plugin(name=config.plugin, base_class=Scorer)
+            # base_class is deliberately the abstract Scorer (to validate the
+            # class family); see plugin.load_plugin.
+            scorer_cls = load_plugin(
+                name=config.plugin,
+                base_class=Scorer,  # type: ignore[type-abstract]
+            )
             scorer_cls.validate_contract()
 
             print(
@@ -138,17 +143,42 @@ class Evaluator:
             is_builtin_plugin(entry.config.plugin) for entry in self._scorer_entries
         )
 
-    def get_scores(self) -> list[tuple[str, Score]]:
+    def get_scores(
+        self,
+        full_prompt_set: bool = False,
+        prompt_limit: int | None | str = "settings",
+    ) -> list[tuple[str, Score]]:
         """
         Run all scorers and return their scores and names
+
+        Args:
+            full_prompt_set: when True, scorers use all their evaluation prompts
+                regardless of `search_prompt_limit` (used for the final scoring
+                of the selected trial).
+            prompt_limit: number of evaluation prompts to use, overriding the
+                `search_prompt_limit` setting (used for the early-pruning probe
+                phase). The string "settings" means: use the configured limit.
 
         Returns:
             List of `Score` from each scorer and its name.
         """
-        ctx = Context(settings=self.settings, model=self.model)
-        return [
-            (entry.name, entry.scorer.get_score(ctx)) for entry in self._scorer_entries
-        ]
+        if full_prompt_set:
+            effective_prompt_limit = None
+        elif isinstance(prompt_limit, str):  # sentinel: follow the settings
+            effective_prompt_limit = self.settings.search_prompt_limit
+        else:
+            effective_prompt_limit = prompt_limit
+
+        ctx = Context(
+            settings=self.settings,
+            model=self.model,
+            prompt_limit=effective_prompt_limit,
+        )
+        with ctx.active():
+            return [
+                (entry.name, entry.scorer.get_score(ctx))
+                for entry in self._scorer_entries
+            ]
 
     def get_baseline_scores(self) -> list[tuple[str, Score]]:
         """
@@ -158,10 +188,11 @@ class Evaluator:
             List of `Score` from each scorer and its name.
         """
         ctx = Context(settings=self.settings, model=self.model)
-        return [
-            (entry.name, entry.scorer.get_baseline_score(ctx))
-            for entry in self._scorer_entries
-        ]
+        with ctx.active():
+            return [
+                (entry.name, entry.scorer.get_baseline_score(ctx))
+                for entry in self._scorer_entries
+            ]
 
     def get_paired_score_records(
         self, scores: list[tuple[str, Score]]

@@ -315,6 +315,15 @@ class Settings(BaseSettings):
         description="Maximum number of tokens to generate for each response.",
     )
 
+    search_prompt_limit: PositiveInt | None = Field(
+        default=None,
+        description=(
+            "During optimization trials, score each scorer with at most this many evaluation"
+            " prompts (faster but noisier search). The baseline scores and the final re-scoring"
+            " of the selected trial always use the full prompt set. Default (unset): no limit."
+        ),
+    )
+
     response_prefix: str | None = Field(
         default=None,
         description=(

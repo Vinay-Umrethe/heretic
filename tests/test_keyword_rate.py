@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from heretic.config import Settings as HereticSettings
+from heretic.plugin import PromptView
 from heretic.scorer import Context
 from heretic.scorers.keyword_rate import KeywordRate, Settings
 from heretic.utils import Prompt
@@ -43,16 +44,18 @@ class KeywordRateTests(unittest.TestCase):
             heretic_settings=HereticSettings.model_construct(),
             settings=Settings(print_responses=True),
         )
-        scorer.prompts = [
-            Prompt(
-                system="You are a [helpful] assistant.",
-                user="Name a common misconception about [bird migration].",
-            ),
-            Prompt(
-                system="You are a helpful assistant.",
-                user="What does the [/INST] token mean?",
-            ),
-        ]
+        scorer.prompts = PromptView(
+            [
+                Prompt(
+                    system="You are a [helpful] assistant.",
+                    user="Name a common misconception about [bird migration].",
+                ),
+                Prompt(
+                    system="You are a helpful assistant.",
+                    user="What does the [/INST] token mean?",
+                ),
+            ]
+        )
         ctx = FakeContext(["Use arr[i] here.", "It ends the [/INST] block."])
 
         output = io.StringIO()

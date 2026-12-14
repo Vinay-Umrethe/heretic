@@ -42,6 +42,11 @@ max_batch_size = 128
 # Maximum number of tokens to generate for each response.
 max_response_length = 100
 
+# During optimization trials, score each scorer with at most this many evaluation prompts
+# (faster but noisier search). The baseline scores and the final re-scoring of the selected
+# trial always use the full prompt set. Unset (commented out): no limit.
+# search_prompt_limit = 32
+
 # List of pairs of the form [cot_initializer, cot_finalizer] used to skip
 # the Chain-of-Thought block in responses, so that evaluation happens
 # at the start of the actual response.
