@@ -25,6 +25,7 @@ for stream in (sys.stdout, sys.stderr):
 
 
 from .config import Settings
+from .metrics import RunMetricsRecorder
 from .save_verify import (
     TensorNameVerification,
     partition_missing_names,
@@ -532,8 +533,24 @@ def run():
             )
         elif action == "restart":
             os.unlink(study_checkpoint_file)
+
+            # A restarted run starts its metrics from scratch as well.
+            metrics_file_to_remove = (
+                os.path.splitext(study_checkpoint_file)[0] + ".metrics.csv"
+            )
+            if os.path.exists(metrics_file_to_remove):
+                os.unlink(metrics_file_to_remove)
+
             backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
             storage = JournalStorage(backend)
+
+    metrics_recorder = (
+        RunMetricsRecorder(
+            Path(os.path.splitext(study_checkpoint_file)[0] + ".metrics.csv")
+        )
+        if settings.write_run_metrics
+        else None
+    )
 
     model = Model(settings)
     print()
@@ -810,6 +827,9 @@ def run():
         trial_index += 1
         trial.set_user_attr("index", trial_index)
 
+        if settings.write_run_metrics and metrics_recorder is not None:
+            metrics_recorder.begin_trial()
+
         ctx = Context(settings=settings, model=model)
         parameters = modifier.suggest_parameters(ctx, trial)
         trial.set_user_attr("parameters", parameters.to_dict())
@@ -846,6 +866,9 @@ def run():
             evaluator.get_paired_score_records(scores),
         )
         print_memory_usage()
+
+        if settings.write_run_metrics and metrics_recorder is not None:
+            metrics_recorder.record(trial_index, settings.batch_size)
 
         return objective_values
 

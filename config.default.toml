@@ -108,6 +108,11 @@ max_shard_size = "5GB"
 # No-op for adapter exports. Requires the source checkpoint to be available locally.
 verify_saved_tensors = false
 
+# After each completed trial, append a row with the trial's wall time, peak RAM, peak
+# device memory (allocated/reserved), and batch size to a CSV file next to the study
+# checkpoint file (<model>.metrics.csv). Used to measure memory and speed changes.
+write_run_metrics = false
+
 # Tags to add to the Hugging Face repository when uploading the model.
 upload_tags = [
     "uncensored",

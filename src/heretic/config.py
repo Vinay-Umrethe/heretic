@@ -520,6 +520,15 @@ class Settings(BaseSettings):
         ),
     )
 
+    write_run_metrics: bool = Field(
+        default=False,
+        description=(
+            "After each completed trial, append a row with the trial's wall time, peak RAM, peak"
+            " device memory (allocated/reserved), and batch size to a CSV file next to the study"
+            " checkpoint file (<model>.metrics.csv). Used to measure memory and speed changes."
+        ),
+    )
+
     export_strategy: ExportStrategy | None = Field(
         default=None,
         description='How to export the model: "both", "merge", "adapter", or unset to prompt the user.',
