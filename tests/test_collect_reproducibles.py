@@ -41,10 +41,10 @@ class CollectReproduciblesTests(unittest.TestCase):
     def test_interrupted_copy_is_retried_on_next_run(self):
         def interrupt(source, destination):
             Path(destination).write_bytes(b'{"version":')
-            raise OSError("disk full")
+            raise OSError("interrupted")
 
         with patch("heretic.reproduce.shutil.copyfile", side_effect=interrupt):
-            with self.assertRaisesRegex(OSError, "disk full"):
+            with self.assertRaisesRegex(OSError, "interrupted"):
                 collect_reproducibles(str(self.archive))
 
         self.assertEqual(list(self.target.parent.iterdir()), [])
