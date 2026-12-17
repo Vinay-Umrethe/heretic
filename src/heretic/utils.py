@@ -24,6 +24,8 @@ from datasets import DatasetDict, ReadInstruction, load_dataset, load_from_disk
 from datasets.config import DATASET_STATE_JSON_FILENAME
 from datasets.download.download_manager import DownloadMode
 from datasets.utils.info_utils import VerificationMode
+from huggingface_hub import ModelCard
+from huggingface_hub.errors import RemoteEntryNotFoundError
 from huggingface_hub.utils import validate_repo_id
 from optuna import Trial
 from optuna.study import StudyDirection
@@ -339,6 +341,24 @@ def is_dataset_specification_reproducible(specification: DatasetSpecification) -
 
 def batchify(items: list[T], batch_size: int) -> list[list[T]]:
     return [items[i : i + batch_size] for i in range(0, len(items), batch_size)]
+
+
+def load_base_model_card(settings: Settings) -> ModelCard | None:
+    """Load the card from the same revision as the base weights."""
+    filename = huggingface_hub.constants.REPOCARD_NAME
+    if not is_hf_path(settings.model):
+        path = Path(settings.model) / filename
+        return ModelCard.load(path) if path.is_file() else None
+
+    # ModelCard.load(repo_id) always reads the default branch. The selected
+    # commit may even predate the first README in the repository.
+    try:
+        card_path = huggingface_hub.hf_hub_download(
+            settings.model, filename, revision=settings.model_commit
+        )
+    except RemoteEntryNotFoundError:
+        return ModelCard("---\n{}\n---\n")
+    return ModelCard.load(card_path)
 
 
 def get_readme_intro(
@@ -738,9 +758,6 @@ def create_reproduce_folder(
     reproduce_dir.mkdir(parents=True, exist_ok=True)
 
     checkpoint_filename = Path(checkpoint_path).name
-
-    # Fetch commit hash for the base model.
-    settings.model_commit = huggingface_hub.model_info(settings.model).sha
 
     # Strip microseconds and timezone for a clean format.
     timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None).isoformat()
