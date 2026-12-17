@@ -487,7 +487,18 @@ class Model:
 
         # Standard self-attention out-projection (most models).
         with suppress(Exception):
-            try_add("attn.o_proj", layer.self_attn.o_proj)  # ty: ignore[unresolved-attribute]
+            o_proj = layer.self_attn.o_proj  # ty: ignore[unresolved-attribute]
+            # Some models (e.g. thinkingmachines/Inkling-2-Mini) expose
+            # `o_proj` as a custom module whose output projection is the
+            # `Linear` at `.linear`, rather than being a `Linear` itself.
+            # PEFT only supports `Linear` targets, so we descend through
+            # `.linear` until reaching one.
+            while not isinstance(o_proj, torch.nn.Linear):
+                inner = getattr(o_proj, "linear", None)
+                if not isinstance(inner, Module):
+                    break
+                o_proj = inner
+            try_add("attn.o_proj", o_proj)
 
         # Qwen3.5 MoE hybrid layers use GatedDeltaNet (linear attention) instead of
         # standard self-attention, so self_attn.o_proj doesn't exist on those layers.
