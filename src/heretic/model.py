@@ -491,8 +491,12 @@ class Model:
             # Some models (e.g. thinkingmachines/Inkling-2-Mini) expose
             # `o_proj` as a custom module whose output projection is the
             # `Linear` at `.linear`, rather than being a `Linear` itself.
-            # PEFT only supports `Linear` targets, so we descend through
-            # `.linear` until reaching one.
+            # PEFT's default LoRA dispatcher matches the target module's class
+            # against a fixed list of its built-in types and does not look inside
+            # the module, so the custom `o_proj` is rejected as unsupported.
+            # So we descend through `.linear` until reaching a `Linear` that
+            # PEFT supports. See
+            # https://github.com/huggingface/peft/blob/v0.21.2/src/peft/tuners/lora/layer.py#L2724-L2766
             while not isinstance(o_proj, torch.nn.Linear):
                 inner = getattr(o_proj, "linear", None)
                 if not isinstance(inner, Module):
