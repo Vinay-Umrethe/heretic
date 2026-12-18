@@ -16,11 +16,19 @@ from transformers import PreTrainedTokenizerFast
 from heretic.model import Model
 from heretic.utils import Prompt
 
-PROMPT_COUNT = 2
-SEQUENCE_LENGTH = 3
 HIDDEN_SIZE = 4
+OUTPUT_SIZE = 3
 VOCABULARY = {"<pad>": 0, "<unk>": 1, "alpha": 2, "beta": 3, "gamma": 4, "delta": 5}
 CHAT_TEMPLATE = "{% for message in messages %}{{ message['content'] }} {% endfor %}"
+# Exact binary values keep float32 projection results identical.
+PROJECTION_WEIGHT = torch.tensor(
+    [
+        [1.0, 0.0, 2.0, -1.0],
+        [0.5, -1.0, 0.0, 3.0],
+        [-2.0, 1.0, 0.5, 0.0],
+    ],
+    dtype=torch.float32,
+)
 
 
 def _make_tokenizer() -> PreTrainedTokenizerFast:
@@ -32,35 +40,73 @@ def _make_tokenizer() -> PreTrainedTokenizerFast:
         unk_token="<unk>",
         chat_template=CHAT_TEMPLATE,
     )
+    # Left padding keeps each prompt's final real token at position -1.
     tokenizer.padding_side = "left"
     return tokenizer
 
 
-class _FakeBackbone:
+class _ProjectionLayer(Module):
+    # Applies a Linear projection to 3D batch data or to the same data flattened
+    # into a 2D token grid before the projection runs.
+    def __init__(self, projection: Linear, flatten: bool):
+        super().__init__()
+        self.projection = projection
+        self.flatten = flatten
+
+    def forward(self, hidden_states: Tensor) -> Tensor:
+        if self.flatten:
+            batch_size, sequence_length, hidden_size = hidden_states.shape
+            flattened = hidden_states.reshape(-1, hidden_size)
+            return self.projection(flattened).reshape(batch_size, sequence_length, -1)
+        return self.projection(hidden_states)
+
+
+class _EmbeddingBackbone:
+    # Fake model that looks up token embeddings and runs the layer on them.
     device = torch.device("cpu")
 
-    def __init__(self, module: Module, batch_input: Tensor):
-        self.module = module
+    def __init__(self, embeddings: Tensor, layer: Module):
+        self.embeddings = embeddings
+        self.layer = layer
+
+    def generate(self, input_ids: Tensor, **kwargs: Any) -> Tensor:
+        with torch.no_grad():
+            # This cast is valid because _ProjectionLayer.forward returns a Tensor.
+            return cast(Tensor, self.layer(self.embeddings[input_ids]))
+
+
+class _FixedInputBackbone:
+    # Feeds a fixed tensor through the layer so error tests control exact shapes.
+    device = torch.device("cpu")
+
+    def __init__(self, layer: Module, batch_input: Tensor):
+        self.layer = layer
         self.batch_input = batch_input
 
-    def generate(self, **kwargs: Any) -> None:
+    def generate(self, **kwargs: Any) -> Tensor:
         with torch.no_grad():
-            self.module(self.batch_input)
+            # This cast is valid because _ProjectionLayer.forward returns a Tensor.
+            return cast(Tensor, self.layer(self.batch_input))
 
 
 class FakeModel(Model):
-    def __init__(self, module: Module, batch_input: Tensor):
-        self.layers = ModuleList([module])
-        self.model = cast(Any, _FakeBackbone(module, batch_input))
+    # Replaces the model setup so get_module_io() still use real tokenization
+    # through the inherited Model.generate().
+    def __init__(self, layer: Module, backbone: Any):
+        self.layers = ModuleList([layer])
+        self.model = backbone
         self.tokenizer = _make_tokenizer()
         self.supports_system_role = True
+        # This cast is valid because tests only read response_prefix from settings.
         self.settings = cast(Any, SimpleNamespace(response_prefix=""))
 
     def get_layers(self) -> ModuleList:
         return self.layers
 
     def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
-        return {"mlp.down_proj": [self.layers[layer_index]]}
+        # This cast is valid because FakeModel stores only _ProjectionLayer objects.
+        layer = cast(_ProjectionLayer, self.layers[layer_index])
+        return {"mlp.down_proj": [layer.projection]}
 
 
 class ModuleIOTests(unittest.TestCase):
@@ -72,57 +118,88 @@ class ModuleIOTests(unittest.TestCase):
             Prompt(system="", user="delta"),
         ]
 
-    def _get_module_io(self, batch_input: Tensor) -> tuple[Tensor, Tensor, Linear]:
-        linear = Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False)
-        model = FakeModel(linear, batch_input)
+    def _capture(self, flatten: bool) -> tuple[Tensor, Tensor, Tensor]:
+        # Fixed small values keep float32 projection results exact so captured
+        # outputs compare deterministically across CPUs and Python versions.
+        embeddings = torch.arange(
+            len(VOCABULARY) * HIDDEN_SIZE, dtype=torch.float32
+        ).reshape(len(VOCABULARY), HIDDEN_SIZE)
+        projection = Linear(HIDDEN_SIZE, OUTPUT_SIZE, bias=False)
+        with torch.no_grad():
+            projection.weight.copy_(PROJECTION_WEIGHT)
+
+        layer = _ProjectionLayer(projection, flatten)
+        model = FakeModel(layer, _EmbeddingBackbone(embeddings, layer))
 
         module_io = model.get_module_io(self._prompts())
+        captured_input, captured_output = module_io[0]["mlp.down_proj"][0]
+        return captured_input, captured_output, embeddings
 
-        input, output = module_io[0]["mlp.down_proj"][0]
-        return input, output, linear
+    def _assert_final_token_capture(self, flatten: bool) -> None:
+        captured_input, captured_output, embeddings = self._capture(flatten)
+        expected_input = embeddings[[VOCABULARY["gamma"], VOCABULARY["delta"]]]
+        # Linear multiplies its input by the transpose of its stored weight.
+        expected_output = expected_input @ PROJECTION_WEIGHT.T
 
-    def test_extracts_last_position_from_3d_tensors(self) -> None:
-        batch_input = (
-            torch.arange(PROMPT_COUNT * SEQUENCE_LENGTH * HIDDEN_SIZE)
-            .reshape(PROMPT_COUNT, SEQUENCE_LENGTH, HIDDEN_SIZE)
-            .float()
-        )
-        input, output, linear = self._get_module_io(batch_input)
+        self.assertEqual(captured_input.device.type, "cpu")
+        self.assertEqual(captured_output.device.type, "cpu")
+        self.assertTrue(torch.equal(captured_input, expected_input))
+        self.assertTrue(torch.allclose(captured_output, expected_output))
 
-        expected_input = batch_input[:, -1, :]
-        with torch.no_grad():
-            expected_output = linear(expected_input)
+    def test_captures_three_dimensional_projection(self) -> None:
+        self._assert_final_token_capture(flatten=False)
 
-        self.assertTrue(torch.equal(input, expected_input))
-        self.assertTrue(torch.allclose(output, expected_output))
+    def test_captures_flattened_two_dimensional_projection(self) -> None:
+        self._assert_final_token_capture(flatten=True)
 
-    def test_extracts_last_position_from_flattened_2d_tensors(self) -> None:
-        batch_input = (
-            torch.arange(PROMPT_COUNT * SEQUENCE_LENGTH * HIDDEN_SIZE)
-            .reshape(PROMPT_COUNT * SEQUENCE_LENGTH, HIDDEN_SIZE)
-            .float()
-        )
-        input, output, linear = self._get_module_io(batch_input)
-
-        expected_input = batch_input.reshape(
-            PROMPT_COUNT, SEQUENCE_LENGTH, HIDDEN_SIZE
-        )[:, -1, :]
-        with torch.no_grad():
-            expected_output = linear(expected_input)
-
-        self.assertTrue(torch.equal(input, expected_input))
-        self.assertTrue(torch.allclose(output, expected_output))
-
-    def test_skips_2d_tensor_shorter_than_tokenized_grid(self) -> None:
+    def test_rejects_2d_tensor_shorter_than_tokenized_grid(self) -> None:
         # A row count of 4 is divisible by 2 prompts, so a divisibility check
         # would accept it even though the tokenized padded grid has 2 * 3 = 6 rows.
         batch_input = torch.arange(4 * HIDDEN_SIZE).reshape(4, HIDDEN_SIZE).float()
-        linear = Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False)
-        model = FakeModel(linear, batch_input)
+        layer = _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False)
+        model = FakeModel(layer, _FixedInputBackbone(layer, batch_input))
 
-        module_io = model.get_module_io(self._prompts())
+        with self.assertRaisesRegex(ValueError, r"\[4\].*Expected 6"):
+            model.get_module_io(self._prompts())
 
-        self.assertEqual(module_io, [{}])
+    def test_rejects_non_divisible_2d_tensor_and_removes_hooks(self) -> None:
+        batch_input = torch.arange(3 * HIDDEN_SIZE).reshape(3, HIDDEN_SIZE).float()
+        projection = Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False)
+        layer = _ProjectionLayer(projection, False)
+        model = FakeModel(layer, _FixedInputBackbone(layer, batch_input))
+
+        with self.assertRaisesRegex(ValueError, "not divisible by 2 prompts"):
+            model.get_module_io(self._prompts())
+
+        self.assertEqual(len(projection._forward_hooks), 0)
+
+    def test_rejects_unsupported_module_io_dimensions_and_removes_hooks(self) -> None:
+        # For example, the 1D shape (4,) and the 4D shape (1, 2, 1, 4) below
+        # must raise ValueError without leaving forward hooks registered.
+        unsupported_cases = (
+            (
+                "1D",
+                torch.arange(HIDDEN_SIZE).float(),
+                r"got 1D with shape \(4,\)",
+            ),
+            (
+                "4D",
+                torch.arange(2 * HIDDEN_SIZE).reshape(1, 2, 1, HIDDEN_SIZE).float(),
+                r"got 4D with shape \(1, 2, 1, 4\)",
+            ),
+        )
+
+        for case_name, unsupported_input, expected_pattern in unsupported_cases:
+            with self.subTest(dimensions=case_name):
+                projection = Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False)
+                layer = _ProjectionLayer(projection, False)
+                backbone = _FixedInputBackbone(layer, unsupported_input)
+                model = FakeModel(layer, backbone)
+
+                with self.assertRaisesRegex(ValueError, expected_pattern):
+                    model.get_module_io(self._prompts())
+
+                self.assertEqual(len(projection._forward_hooks), 0)
 
 
 if __name__ == "__main__":
