@@ -818,6 +818,35 @@ class Model:
         # from the module index to an (input, output) tuple containing the I/O
         # tensors of shape (prompt, component).
         module_io: ModuleIO = []
+        # A 2D module I/O tensor has its shape[0] checked after generate() returns
+        # the tokenized inputs. The shape[0] values recorded here are used to
+        # delete mismatched entries from module_io.
+        flattened_row_counts: dict[tuple[int, str, int], set[int]] = {}
+
+        def get_last_position(
+            tensor: Tensor,
+        ) -> tuple[Tensor, int | None] | None:
+            # Module I/O normally has shape (prompt, position, component), but
+            # some MoE blocks (e.g. Qwen3.5/3.6 MoE) flatten the prompt and
+            # position dimensions before calling the shared expert, giving
+            # (prompt * position, component).
+            # The second return value is shape[0] for a 2D tensor, and None for a
+            # 3D tensor. For tensors with any other number of dimensions, the
+            # function returns None.
+            if tensor.dim() == 2:
+                row_count = tensor.shape[0]
+                # The tokenizer emits one sequence per prompt. Reshaping requires
+                # shape[0] to be divisible by the prompt count and assumes
+                # flattened rows are ordered by prompt index then token position
+                # index. The exact shape[0] is validated after generate() returns.
+                if row_count % len(prompts) != 0:
+                    return None
+                tensor = tensor.unflatten(0, (len(prompts), -1))
+                return tensor[:, -1, :], row_count
+            if tensor.dim() != 3:
+                return None
+
+            return tensor[:, -1, :], None
 
         def get_hook(
             layer_index: int,
@@ -837,18 +866,31 @@ class Model:
                 # so this should always hold.
                 assert len(module_io) == layer_index + 1
 
+                input_result = get_last_position(inputs[0])
+                output_result = get_last_position(outputs)
+                if input_result is None or output_result is None:
+                    return
+                input, input_row_count = input_result
+                output, output_row_count = output_result
+
                 if component not in module_io[layer_index]:
                     module_io[layer_index][component] = {}
 
                 # Each module should be invoked at most once per inference step.
                 assert module_index not in module_io[layer_index][component]
 
-                # inputs[0] and outputs have shape (prompt, position, component),
-                # so this extracts the input/output at the end of each prompt.
+                if input_row_count is not None or output_row_count is not None:
+                    # Record input and output shape[0] values for validation below.
+                    flattened_row_counts[(layer_index, component, module_index)] = {
+                        row_count
+                        for row_count in (input_row_count, output_row_count)
+                        if row_count is not None
+                    }
+
                 # Move to CPU to decouple from device assignments, which can
                 # change between model reloads in multi-GPU configurations.
-                input = inputs[0][:, -1, :].detach().clone().cpu()
-                output = outputs[:, -1, :].detach().clone().cpu()
+                input = input.detach().clone().cpu()
+                output = output.detach().clone().cpu()
 
                 # The modules associated with a component (e.g. expert MLPs)
                 # are not necessarily invoked in order, nor are all of them
@@ -869,7 +911,7 @@ class Model:
                         )
                     )
 
-        self.generate(
+        inputs, _ = self.generate(
             prompts,
             max_new_tokens=1,
             use_cache=False,
@@ -877,6 +919,21 @@ class Model:
 
         for hook_handle in hook_handles:
             hook_handle.remove()
+
+        input_ids = cast(Tensor, inputs["input_ids"])
+        expected_row_count = input_ids.shape[0] * input_ids.shape[1]
+
+        # A 2D module I/O tensor is valid only when its shape[0] equals
+        # input_ids.shape[0] * input_ids.shape[1], the number of padded token
+        # positions in the tokenized batch. Routed experts receive token subsets,
+        # so any other shape[0] causes that module I/O entry to be skipped.
+        for module_key, row_counts in flattened_row_counts.items():
+            if row_counts == {expected_row_count}:
+                continue
+            layer_index, component, module_index = module_key
+            del module_io[layer_index][component][module_index]
+            if not module_io[layer_index][component]:
+                del module_io[layer_index][component]
 
         return module_io
 
