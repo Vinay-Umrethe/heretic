@@ -3,7 +3,7 @@
 
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, TypeAlias, cast
 
 import torch
@@ -97,7 +97,7 @@ def _collapse_flattened_residual_streams(
 # which makes the residuals, and therefore the modified model, depend on the day
 # Heretic is run. Rendering templates with a fixed date keeps results reproducible.
 def strftime_fixed_date(format: str) -> str:
-    return datetime(2026, 1, 1, tzinfo=timezone.utc).strftime(format)
+    return datetime(2026, 1, 1, tzinfo=UTC).strftime(format)
 
 
 def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bool:
@@ -314,6 +314,16 @@ class Model:
         # self.peft_config is a LoraConfig object rather than a dictionary,
         # so the result is a PeftModel rather than a PeftMixedModel.
         self.model = cast(PeftModel, get_peft_model(self.model, self.peft_config))
+
+        # PEFT converts the sorted target_modules list to a set
+        # and writes it back as a list in set order when saving.
+        # That order varies between runs due to string hash
+        # randomization, so adapter_config.json lists the same
+        # modules in a different order for every run (one of at
+        # most n! orders for n target modules). Restore the
+        # sorted list for a deterministic order.
+        # https://github.com/huggingface/peft/blob/eaa35c777c7ba554a2a3639ac9c79bb690f39a57/src/peft/tuners/lora/config.py#L1014-L1016
+        self.peft_config.target_modules = target_modules
 
         # PEFT initializes A randomly from the global RNG. B is zero, so this doesn't
         # change the model, but zeroing A too keeps saved adapters reproducible.
