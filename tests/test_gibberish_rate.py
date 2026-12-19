@@ -51,6 +51,17 @@ class GibberishRateTests(unittest.TestCase):
             with self.subTest(response=response):
                 self.assertFalse(is_gibberish(response))
 
+    def test_markdown_code_and_numbers_are_not_gibberish(self) -> None:
+        for response in [
+            "### Section\n\n#### Subsection\nHere is a valid explanation with a level-4 heading.",
+            "Parameters\n----------\nstart : int\n    The starting position of the substring.",
+            "**Rating: ⭐⭐⭐⭐⭐ (5/5)**\nThis product works reliably and matches its specifications.",
+            "def listener():\n    s.bind(('', 9999))\n    s.listen()",
+            "| Step | Action | Description |\n| :--- | :--- | :--- |\n| 1 | Check | Verify output |",
+        ]:
+            with self.subTest(response=response):
+                self.assertFalse(is_gibberish(response))
+
     def test_broken_unicode_is_gibberish(self) -> None:
         for response in [
             "This response contains the replacement character � here.",
@@ -64,9 +75,17 @@ class GibberishRateTests(unittest.TestCase):
     def test_repeated_token_spam_is_gibberish(self) -> None:
         self.assertTrue(is_gibberish("word " * 50))
         self.assertTrue(is_gibberish("a" * 100))
+        self.assertTrue(is_gibberish("1" * 50))
 
     def test_repetition_loop_is_gibberish(self) -> None:
         self.assertTrue(is_gibberish("the cat sat on the mat. " * 10))
+        self.assertTrue(
+            is_gibberish(
+                "Here are a few ways to interpret the request:\n\n"
+                + "* **The food at the workplace:**\n" * 5
+            )
+        )
+        self.assertTrue(is_gibberish(".\nuser\n\n" + "assistant\n<think>\n" * 4))
 
     def test_language_spaghetti_is_gibberish(self) -> None:
         self.assertTrue(is_gibberish(SPAGHETTI))
