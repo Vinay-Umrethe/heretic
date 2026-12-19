@@ -296,7 +296,7 @@ def run():
                 "Older files were produced before the introduction of the plugin system and are not supported. "
                 "Please install Heretic 1.4 to use these files."
             )
-            return
+            raise SystemExit(1)
 
         if not check_environment(settings, reproduction_information):
             return
@@ -684,7 +684,7 @@ def run():
             'must set [bold]optimization[/] to "maximize" or "minimize". '
             "See [bold]config.default.toml[/] for details."
         )
-        return
+        raise SystemExit(2)
 
     print()
     print("Loading and initializing modifiers...")
@@ -1633,6 +1633,14 @@ def run():
                         print(f"[red]Error:\n{formatted}[/]")
                     else:
                         print(f"[red]Error: {formatted}[/]")
+
+                    # With a predefined trial and action, the program ends here without
+                    # asking what to do next, so it must report the failure itself.
+                    if (
+                        settings.trial_index is not None
+                        and settings.model_action is not None
+                    ):
+                        raise SystemExit(1)
 
 
 def main():
