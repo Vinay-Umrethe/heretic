@@ -160,53 +160,64 @@ class ModuleIOTests(unittest.TestCase):
     def test_captures_flattened_two_dimensional_projection(self) -> None:
         self._assert_final_token_capture(flatten=True)
 
-    def test_rejects_invalid_module_io_and_removes_hooks(self) -> None:
+    def _assert_rejects(
+        self, layer: Module, batch_input: Tensor, expected_pattern: str
+    ) -> None:
+        model = FakeModel(layer, _FakeBackbone(layer, batch_input=batch_input))
+        target_module = model.get_layer_modules(0)["mlp.down_proj"][0]
+
+        with self.assertRaisesRegex(ValueError, expected_pattern):
+            model.get_module_io(self._prompts())
+
+        self.assertEqual(len(target_module._forward_hooks), 0)
+
+    def test_rejects_2d_tensor_shorter_than_tokenized_grid(self) -> None:
         # A row count of 4 is divisible by 2 prompts, so a divisibility check
         # would accept it even though the tokenized padded grid has 2 * 3 = 6 rows.
-        # Similarly, 1D shape (4,) and 4D shape (1, 2, 1, 4) below must raise
-        # ValueError without leaving forward hooks registered.
-        invalid_cases: tuple[tuple[str, Module, Tensor, str], ...] = (
-            (
-                "short_2d",
-                _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False),
-                torch.arange(4 * HIDDEN_SIZE).reshape(4, HIDDEN_SIZE).float(),
-                r"\[4\].*Expected 6",
-            ),
-            (
-                "non_divisible_2d",
-                _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False),
-                torch.arange(3 * HIDDEN_SIZE).reshape(3, HIDDEN_SIZE).float(),
-                "not divisible by 2 prompts",
-            ),
-            (
-                "mixed_2d_and_3d",
-                _FlatteningOutputModule(Linear(HIDDEN_SIZE, OUTPUT_SIZE, bias=False)),
-                torch.arange(2 * 3 * HIDDEN_SIZE).reshape(2, 3, HIDDEN_SIZE).float(),
-                r"matching dimensions.*3D input with shape \(2, 3, 4\) and 2D output with shape \(6, 3\)",
-            ),
+        batch_input = torch.arange(4 * HIDDEN_SIZE).reshape(4, HIDDEN_SIZE).float()
+        layer = _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False)
+        self._assert_rejects(layer, batch_input, r"\[4\].*Expected 6")
+
+    def test_rejects_non_divisible_2d_tensor_and_removes_hooks(self) -> None:
+        batch_input = torch.arange(3 * HIDDEN_SIZE).reshape(3, HIDDEN_SIZE).float()
+        layer = _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False)
+        self._assert_rejects(layer, batch_input, "not divisible by 2 prompts")
+
+    def test_rejects_mixed_2d_and_3d_module_io_and_removes_hooks(self) -> None:
+        batch_input = (
+            torch.arange(2 * 3 * HIDDEN_SIZE).reshape(2, 3, HIDDEN_SIZE).float()
+        )
+        mixed_module = _FlatteningOutputModule(
+            Linear(HIDDEN_SIZE, OUTPUT_SIZE, bias=False)
+        )
+        self._assert_rejects(
+            mixed_module,
+            batch_input,
+            r"matching dimensions.*3D input with shape \(2, 3, 4\) and 2D output with shape \(6, 3\)",
+        )
+
+    def test_rejects_unsupported_module_io_dimensions_and_removes_hooks(self) -> None:
+        # For example, the 1D shape (4,) and the 4D shape (1, 2, 1, 4) below
+        # must raise ValueError without leaving forward hooks registered.
+        unsupported_cases = (
             (
                 "1D",
-                _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False),
                 torch.arange(HIDDEN_SIZE).float(),
                 r"got 1D with shape \(4,\)",
             ),
             (
                 "4D",
-                _ProjectionLayer(Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False),
                 torch.arange(2 * HIDDEN_SIZE).reshape(1, 2, 1, HIDDEN_SIZE).float(),
                 r"got 4D with shape \(1, 2, 1, 4\)",
             ),
         )
 
-        for case_name, layer, bad_input, expected_pattern in invalid_cases:
-            with self.subTest(case=case_name):
-                model = FakeModel(layer, _FakeBackbone(layer, batch_input=bad_input))
-                target_module = model.get_layer_modules(0)["mlp.down_proj"][0]
-
-                with self.assertRaisesRegex(ValueError, expected_pattern):
-                    model.get_module_io(self._prompts())
-
-                self.assertEqual(len(target_module._forward_hooks), 0)
+        for case_name, unsupported_input, expected_pattern in unsupported_cases:
+            with self.subTest(dimensions=case_name):
+                layer = _ProjectionLayer(
+                    Linear(HIDDEN_SIZE, HIDDEN_SIZE, bias=False), False
+                )
+                self._assert_rejects(layer, unsupported_input, expected_pattern)
 
 
 if __name__ == "__main__":
