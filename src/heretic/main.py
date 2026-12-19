@@ -892,7 +892,8 @@ def run():
 
         while trial_loop_active:
             # Ensure a predefined trial is only processed once.
-            if settings.trial_index is not None:
+            # When reproducing, there is only one trial.
+            if settings.trial_index is not None or reproduction_mode:
                 trial_loop_active = False
 
             if reproduction_mode:
