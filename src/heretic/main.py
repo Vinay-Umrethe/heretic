@@ -1106,6 +1106,10 @@ def run():
                                 strategy
                             )
 
+                            # If the path is a file, Transformers only logs an error
+                            # and doesn't save anything, so we make sure that it fails.
+                            os.makedirs(save_directory, exist_ok=True)
+
                             # Export the adapter before the merged model.
                             # After merging the LoRA weights into the base
                             # model, the separate LoRA weights are deleted

@@ -35,6 +35,7 @@ def run_heretic(
     directory.mkdir()
 
     for name, content in files.items():
+        (directory / name).parent.mkdir(exist_ok=True)
         (directory / name).write_text(content, encoding="utf-8")
 
     environment = {
@@ -67,11 +68,12 @@ def run_heretic(
 
 
 class ExitStatusTests(unittest.TestCase):
+    root: Path
     runs: dict[str, Future[subprocess.CompletedProcess[str]]]
 
     @classmethod
     def setUpClass(cls) -> None:
-        root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        root = cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         config = write_tiny_model(root)
         # Saving fails with this, because the folder to save to is inside a file.
         failing_save = {
@@ -88,6 +90,11 @@ class ExitStatusTests(unittest.TestCase):
         # and the keys that are typed.
         runs: dict[str, tuple[tuple[str, ...], dict[str, str], str]] = {
             "success": ((), {"config.toml": config}, ""),
+            "save to an existing folder": (
+                (),
+                {"config.toml": config, "model/notes.txt": ""},
+                "",
+            ),
             "unsupported reproduce file": (
                 ("--reproduce", "old.json"),
                 {"old.json": '{"version": "3"}'},
@@ -95,6 +102,11 @@ class ExitStatusTests(unittest.TestCase):
             ),
             "no objective": ((), {"config.toml": NO_OBJECTIVE + config}, ""),
             "failed save": ((), failing_save, ""),
+            "save to a file": (
+                (),
+                {"config.toml": config, "model": "not a directory"},
+                "",
+            ),
             # Uploading fails, because the Hugging Face Hub can't be reached.
             "failed upload": (
                 (),
@@ -150,12 +162,23 @@ class ExitStatusTests(unittest.TestCase):
         self.assertRegex(result.stdout, message, f"{rule}, and report what happened")
         self.assertNotIn("Traceback", result.stdout, f"{rule}, without crashing")
 
+    def check_saved(self, run: str, rule: str) -> None:
+        self.check(run, rule, 0, r"(?m)^Model saved to model\.")
+        self.assertTrue(
+            (self.root / run / "model" / "model.safetensors").is_file(),
+            f"{rule}, and the model must really be saved",
+        )
+
     def test_successful_predefined_action(self) -> None:
-        self.check(
+        self.check_saved(
             "success",
             "a run whose predefined action succeeds must exit with status 0",
-            0,
-            r"(?m)^Model saved to model\.",
+        )
+
+    def test_predefined_save_to_an_existing_folder(self) -> None:
+        self.check_saved(
+            "save to an existing folder",
+            "a predefined save to a folder that already exists must exit with status 0",
         )
 
     def test_unsupported_reproduce_file(self) -> None:
@@ -180,6 +203,14 @@ class ExitStatusTests(unittest.TestCase):
             "a failed predefined save must exit with status 1",
             1,
             "(?m)^Error: .*'model/output'",
+        )
+
+    def test_predefined_save_to_a_file(self) -> None:
+        self.check(
+            "save to a file",
+            "a predefined save to a path that is a file must exit with status 1",
+            1,
+            "(?m)^Error: .*File exists: 'model'",
         )
 
     def test_failed_predefined_upload(self) -> None:
