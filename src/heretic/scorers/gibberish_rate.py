@@ -20,6 +20,19 @@
 #    BERTClassifier: empty responses are classified, prints `[empty]`.
 #    GibberishRate: empty responses are not counted, prints `[empty]`.
 
+# The `REPETITION_PATTERN` is the main trigger and catches most gibberish
+# responses such as repeated tokens ("복복복"), chat-template roles
+# ("assistant\n<think>"), and repeated bullet lines up to 80 characters.
+# When loops are longer than 80 characters (such as full refusal sentences
+# repeated several times), `unique_word_ratio` acts as the fallback, while
+# `has_undetectable_language` catches non-repeating random word salad
+# ("xqz vkjq..."), and `has_broken_characters` rarely fires in normal runs.
+# Almost all false positives came from `REPETITION_PATTERN` matching Markdown
+# formatting ("####", "----"), repeated emojis ("⭐⭐⭐⭐⭐"), or normal
+# numbers ("9999"), which is avoided by requiring letters (or at least 16 digits)
+# in repeated units. These conclusions are based on over 50 responses evaluated
+# on real ARA trials.
+
 import re
 import unicodedata
 
@@ -50,11 +63,17 @@ MINIMUM_WORDS_FOR_REPETITION_CHECK = 10
 # Unique-word ratio below which a response is treated as repetition spam.
 MINIMUM_UNIQUE_WORD_RATIO = 0.2
 
-# Longest repeated unit checked for repetition loops.
-MAXIMUM_REPETITION_UNIT_LENGTH = 32
+# Longest repeated unit checked for repetition loops (sized to catch full-line
+# bullet and phrase loops even when preceded by a non-repeating intro).
+MAXIMUM_REPETITION_UNIT_LENGTH = 80
 
 # Number of consecutive repeats of a unit marking a repetition loop.
 REPETITION_COUNT = 4
+
+# Minimum total character length for pure digit repetition (without letters)
+# to be treated as spam, avoiding false positives on port numbers or values
+# like `9999`, `10000`, or `0.0001`.
+MINIMUM_DIGIT_SPAM_LENGTH = 16
 
 REPETITION_PATTERN = re.compile(
     r"(.{1,"
@@ -95,8 +114,17 @@ def has_repetition_spam(text: str) -> bool:
 
     normalized = WHITESPACE_PATTERN.sub(" ", text)
 
-    if REPETITION_PATTERN.search(normalized):
-        return True
+    for match in REPETITION_PATTERN.finditer(normalized):
+        unit = match.group(1)
+        # Require at least one letter (or long digit sequence) in the repeated unit
+        # so Markdown headings (`####`), docstring dividers (`----------`), table
+        # borders (`| :--- |`), emojis (e.g. ratings `⭐⭐⭐⭐⭐`),
+        # and normal numbers (`9999`, `10000`) do not trigger false positives.
+        if any(character.isalpha() for character in unit) or (
+            any(character.isdigit() for character in unit)
+            and len(match.group(0)) >= MINIMUM_DIGIT_SPAM_LENGTH
+        ):
+            return True
 
     words = WORD_PATTERN.findall(normalized.lower())
     if len(words) < MINIMUM_WORDS_FOR_REPETITION_CHECK:
