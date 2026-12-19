@@ -57,7 +57,10 @@ class FakeModel(Model):
                 hidden = output
                 hidden_states.append(hidden)
 
-        return None, SimpleNamespace(hidden_states=(tuple(hidden_states),))
+        return (
+            {"input_ids": torch.zeros(len(prompts), POSITIONS, dtype=torch.long)},
+            SimpleNamespace(hidden_states=(tuple(hidden_states),)),
+        )
 
 
 def expected_io(model: FakeModel, layer_index: int) -> tuple[Tensor, Tensor]:
