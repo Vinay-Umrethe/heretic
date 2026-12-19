@@ -276,7 +276,7 @@ def run():
         print(
             "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
-        return
+        raise SystemExit(2) from None
 
     if settings.collect_reproducibles is not None:
         collect_reproducibles(settings.collect_reproducibles)
