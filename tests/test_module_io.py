@@ -61,6 +61,16 @@ class _ProjectionLayer(Module):
         return self.projection(hidden_states)
 
 
+class _FlatteningOutputModule(Module):
+    # Accepts a 3D tensor and outputs a flattened 2D tensor to trigger mixed I/O.
+    def __init__(self, projection: Linear):
+        super().__init__()
+        self.projection = projection
+
+    def forward(self, hidden_states: Tensor) -> Tensor:
+        return self.projection(hidden_states).reshape(-1, self.projection.out_features)
+
+
 class _EmbeddingBackbone:
     # Fake model that looks up token embeddings and runs the layer on them.
     device = torch.device("cpu")
@@ -172,6 +182,29 @@ class ModuleIOTests(unittest.TestCase):
             model.get_module_io(self._prompts())
 
         self.assertEqual(len(projection._forward_hooks), 0)
+
+    def test_rejects_mixed_2d_and_3d_module_io_and_removes_hooks(self) -> None:
+        batch_input = (
+            torch.arange(2 * 3 * HIDDEN_SIZE).reshape(2, 3, HIDDEN_SIZE).float()
+        )
+        projection = Linear(HIDDEN_SIZE, OUTPUT_SIZE, bias=False)
+        mixed_module = _FlatteningOutputModule(projection)
+
+        class _MixedFakeModel(FakeModel):
+            def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
+                return {"mlp.down_proj": [self.layers[layer_index]]}
+
+        model = _MixedFakeModel(
+            mixed_module, _FixedInputBackbone(mixed_module, batch_input)
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            r"matching dimensions.*3D input with shape \(2, 3, 4\) and 2D output with shape \(6, 3\)",
+        ):
+            model.get_module_io(self._prompts())
+
+        self.assertEqual(len(mixed_module._forward_hooks), 0)
 
     def test_rejects_unsupported_module_io_dimensions_and_removes_hooks(self) -> None:
         # For example, the 1D shape (4,) and the 4D shape (1, 2, 1, 4) below

@@ -893,6 +893,19 @@ class Model:
                 inputs: tuple[Tensor, ...],
                 outputs: Tensor,
             ) -> None:
+                input, input_row_count = get_last_position(inputs[0])
+                output, output_row_count = get_last_position(outputs)
+
+                if (input_row_count is None) != (output_row_count is None):
+                    raise ValueError(
+                        f"Expected module input and output to have matching "
+                        f"dimensions (both 2D or both 3D) for layer "
+                        f"{layer_index}, component {component}, module "
+                        f"{module_index}, got {inputs[0].dim()}D input with "
+                        f"shape {tuple(inputs[0].shape)} and {outputs.dim()}D "
+                        f"output with shape {tuple(outputs.shape)}"
+                    )
+
                 # 1. Component-based: group modules under their component name
                 # (e.g. "attn.o_proj", "mlp.down_proj").
                 if component not in module_io_lists[layer_index]:
@@ -905,17 +918,15 @@ class Model:
                 if module_index not in module_io_lists[layer_index][component]:
                     module_io_lists[layer_index][component][module_index] = []
 
-                input, input_row_count = get_last_position(inputs[0])
-                output, output_row_count = get_last_position(outputs)
-
                 if input_row_count is not None or output_row_count is not None:
                     # Record the row count from each 2D input or output tensor
                     # so the exact tokenized grid size can be checked later.
-                    flattened_row_counts[(layer_index, component, module_index)] = {
+                    key = (layer_index, component, module_index)
+                    flattened_row_counts.setdefault(key, set()).update(
                         row_count
                         for row_count in (input_row_count, output_row_count)
                         if row_count is not None
-                    }
+                    )
 
                 # Move to CPU to decouple from device assignments, which can
                 # change between model reloads in multi-GPU configurations.
