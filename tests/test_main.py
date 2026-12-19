@@ -100,6 +100,15 @@ class ExitStatusTests(unittest.TestCase):
                 {"old.json": '{"version": "3"}'},
                 "",
             ),
+            "unknown action": (
+                (),
+                {
+                    "config.toml": config.replace(
+                        'model_action = "save"', 'model_action = "sve"'
+                    )
+                },
+                "",
+            ),
             "no objective": ((), {"config.toml": NO_OBJECTIVE + config}, ""),
             "failed save": ((), failing_save, ""),
             "save to a file": (
@@ -187,6 +196,14 @@ class ExitStatusTests(unittest.TestCase):
             "an unsupported reproduce.json version must exit with status 1",
             1,
             "(?m)^Unsupported file format version: 3",
+        )
+
+    def test_unknown_predefined_action(self) -> None:
+        self.check(
+            "unknown action",
+            "an unknown predefined action must exit with status 2",
+            2,
+            "(?m)^model_action: Input should be 'save', 'upload', 'chat' or 'benchmark'",
         )
 
     def test_no_optimization_objective(self) -> None:
