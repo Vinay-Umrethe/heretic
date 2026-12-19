@@ -90,6 +90,7 @@ class _FakeBackbone:
     def generate(self, input_ids: Tensor, **kwargs: Any) -> Tensor:
         with torch.no_grad():
             if self.batch_input is not None:
+                # This cast is valid because test layer modules return a Tensor.
                 return cast(Tensor, self.layer(self.batch_input))
             assert self.embeddings is not None
             # This cast is valid because _ProjectionLayer.forward returns a Tensor.
