@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
+import json
 import os
 import subprocess
 import sysconfig
@@ -9,7 +10,13 @@ import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from optuna import load_study
+from optuna.storages import JournalStorage
+from optuna.storages.journal import JournalFileBackend
 from tiny_model import write_tiny_model
+
+from heretic.config import InitOnlySettings
+from heretic.utils import generate_reproduce_json
 
 # The installed console script: these tests run the real CLI in a subprocess.
 HERETIC = Path(sysconfig.get_path("scripts")) / "heretic"
@@ -64,6 +71,29 @@ def run_heretic(
         encoding="utf-8",
         timeout=600,
         check=False,
+    )
+
+
+def create_reproduce_json(directory: Path, model_action: str | None) -> str:
+    """
+    Returns the reproduce.json that an upload of the first trial of the run in
+    the given directory would create, except that it contains the given action
+    and no predefined trial, and that there are no hashes to compare with.
+    """
+
+    (journal,) = (directory / "checkpoints").glob("*.jsonl")
+    study = load_study(
+        study_name="heretic",
+        storage=JournalStorage(JournalFileBackend(str(journal))),
+    )
+    settings = InitOnlySettings.model_validate(json.loads(study.user_attrs["settings"]))
+
+    return generate_reproduce_json(
+        settings.model_copy(update={"trial_index": None, "model_action": model_action}),
+        study.trials[0],
+        timestamp="2026-01-01T00:00:00",
+        uploaded_model_hashes={},
+        include_system_information=False,
     )
 
 
@@ -160,12 +190,44 @@ class ExitStatusTests(unittest.TestCase):
             for name, run in runs.items()
         }
 
+        def reproduce(
+            name: str, model_action: str | None, keys: str
+        ) -> subprocess.CompletedProcess[str]:
+            # The file to reproduce from is created from the successful run.
+            cls.runs["success"].result()
+            return run_heretic(
+                root / name,
+                (
+                    *("--reproduce", "reproduce.json"),
+                    *("--save-directory", "model/output"),
+                    *("--ignore-mismatches", "true"),
+                ),
+                {
+                    "reproduce.json": create_reproduce_json(
+                        root / "success", model_action
+                    ),
+                    "model": "not a directory",
+                },
+                keys,
+            )
+
+        # Without a predefined action, the action menu is shown: choose "Save",
+        # which fails, then "Exit program".
+        for name, model_action, typed in (
+            ("failed save when reproducing", "save", ""),
+            ("failed interactive action when reproducing", None, keys),
+        ):
+            cls.runs[name] = pool.submit(reproduce, name, model_action, typed)
+
     def check(self, run: str, rule: str, status: int, message: str) -> None:
         """
         Checks the exit status of a run and what it reported.
         """
 
-        result = self.runs[run].result()
+        try:
+            result = self.runs[run].result()
+        except subprocess.TimeoutExpired as error:
+            self.fail(f"{rule}, instead of running forever\n\n{error}")
 
         self.assertEqual(result.returncode, status, f"{rule}\n\n{result.stdout}")
         self.assertRegex(result.stdout, message, f"{rule}, and report what happened")
@@ -230,6 +292,15 @@ class ExitStatusTests(unittest.TestCase):
             "(?m)^Error: .*File exists: 'model'",
         )
 
+    def test_failed_predefined_save_when_reproducing(self) -> None:
+        self.check(
+            "failed save when reproducing",
+            "a failed predefined save must exit with status 1 when reproducing a model, "
+            "also without a predefined trial",
+            1,
+            "(?m)^Error: .*'model/output'",
+        )
+
     def test_failed_predefined_upload(self) -> None:
         self.check(
             "failed upload",
@@ -242,6 +313,15 @@ class ExitStatusTests(unittest.TestCase):
         self.check(
             "failed interactive action",
             "a failed action that the user can retry from the menu must exit with status 0",
+            0,
+            r"(?m)^Error: .*'model/output'[\s\S]*What do you want to do with",
+        )
+
+    def test_failed_interactive_action_when_reproducing(self) -> None:
+        self.check(
+            "failed interactive action when reproducing",
+            "a failed action that the user can retry from the menu must exit with "
+            "status 0, also when reproducing a model",
             0,
             r"(?m)^Error: .*'model/output'[\s\S]*What do you want to do with",
         )
