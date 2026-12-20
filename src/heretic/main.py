@@ -296,7 +296,7 @@ def run():
                 "Older files were produced before the introduction of the plugin system and are not supported. "
                 "Please install Heretic 1.4 to use these files."
             )
-            return
+            raise SystemExit(1)
 
         if not check_environment(settings, reproduction_information):
             return
@@ -684,7 +684,7 @@ def run():
             'must set [bold]optimization[/] to "maximize" or "minimize". '
             "See [bold]config.default.toml[/] for details."
         )
-        return
+        raise SystemExit(2)
 
     print()
     print("Loading and initializing modifiers...")
@@ -1105,6 +1105,10 @@ def run():
                             export_adapter, export_merged = _decide_what_to_export(
                                 strategy
                             )
+
+                            # If the path is a file, Transformers only logs an error
+                            # and doesn't save anything, so we make sure that it fails.
+                            os.makedirs(save_directory, exist_ok=True)
 
                             # Export the adapter before the merged model.
                             # After merging the LoRA weights into the base
@@ -1633,6 +1637,15 @@ def run():
                         print(f"[red]Error:\n{formatted}[/]")
                     else:
                         print(f"[red]Error: {formatted}[/]")
+
+                    # With a predefined trial and action, the program ends here without
+                    # asking what to do next, so it must report the failure itself.
+                    if (
+                        # When reproducing, there is only one trial.
+                        (settings.trial_index is not None or reproduction_mode)
+                        and settings.model_action is not None
+                    ):
+                        raise SystemExit(1)
 
 
 def main():
