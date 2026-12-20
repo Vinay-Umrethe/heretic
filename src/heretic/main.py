@@ -1640,9 +1640,10 @@ def run():
 
                     # With a predefined trial and action, the program ends here without
                     # asking what to do next, so it must report the failure itself.
-                    # The same applies when reproducing, because there is only one trial.
-                    if settings.model_action is not None and (
-                        settings.trial_index is not None or reproduction_mode
+                    if (
+                        # When reproducing, there is only one trial.
+                        (settings.trial_index is not None or reproduction_mode)
+                        and settings.model_action is not None
                     ):
                         raise SystemExit(1)
 
