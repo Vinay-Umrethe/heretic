@@ -178,7 +178,16 @@ def obtain_export_strategy(
             "How do you want to export the model?",
             choices=[
                 Choice(
-                    title="Merge the LoRA and export the full model"
+                    title="Export both the LoRA adapter and the merged model"
+                    + (
+                        ""
+                        if settings.quantization == QuantizationMethod.NONE
+                        else " (requires sufficient RAM)"
+                    ),
+                    value=ExportStrategy.BOTH,
+                ),
+                Choice(
+                    title="Merge the LoRA adapter and export the full model only"
                     + (
                         ""
                         if settings.quantization == QuantizationMethod.NONE
@@ -187,12 +196,36 @@ def obtain_export_strategy(
                     value=ExportStrategy.MERGE,
                 ),
                 Choice(
-                    title="Export the LoRA only (can be merged later)",
+                    title="Export the LoRA adapter only (can be merged later)",
                     value=ExportStrategy.ADAPTER,
                 ),
             ],
             style=Style([("highlighted", "reverse")]),
         ),
+    )
+
+
+def _decide_what_to_export(strategy: ExportStrategy) -> tuple[bool, bool]:
+    """
+    Decide which files a chosen export strategy should produce.
+
+    The both strategy produces both files, and callers must export
+    the adapter before the merged model because merging deletes the
+    separate LoRA weights from the memory. The merge strategy produces
+    only the merged model and the adapter strategy produces only the
+    adapter.
+
+    Args:
+        strategy: The chosen export strategy.
+
+    Returns:
+        A tuple of two booleans. The first value says whether to export
+        the LoRA adapter and the second value says whether to export
+        the full merged model.
+    """
+    return (
+        strategy in (ExportStrategy.ADAPTER, ExportStrategy.BOTH),
+        strategy in (ExportStrategy.MERGE, ExportStrategy.BOTH),
     )
 
 
@@ -244,7 +277,7 @@ def run():
         print(
             "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
-        return
+        raise SystemExit(2) from None
 
     if settings.collect_reproducibles is not None:
         collect_reproducibles(settings.collect_reproducibles)
@@ -264,7 +297,7 @@ def run():
                 "Older files were produced before the introduction of the plugin system and are not supported. "
                 "Please install Heretic 1.4 to use these files."
             )
-            return
+            raise SystemExit(1)
 
         if not check_environment(settings, reproduction_information):
             return
@@ -652,7 +685,7 @@ def run():
             'must set [bold]optimization[/] to "maximize" or "minimize". '
             "See [bold]config.default.toml[/] for details."
         )
-        return
+        raise SystemExit(2)
 
     print()
     print("Loading and initializing modifiers...")
@@ -1070,25 +1103,47 @@ def run():
                             strategy = obtain_export_strategy(settings, model)
                             if strategy is None:
                                 continue
+                            export_adapter, export_merged = _decide_what_to_export(
+                                strategy
+                            )
 
-                            if strategy == ExportStrategy.ADAPTER:
+                            # If the path is a file, Transformers only logs an error
+                            # and doesn't save anything, so we make sure that it fails.
+                            os.makedirs(save_directory, exist_ok=True)
+
+                            # Export the adapter before the merged model.
+                            # After merging the LoRA weights into the base
+                            # model, the separate LoRA weights are deleted
+                            # from the memory. If the merged model were exported
+                            # first, there would be no adapter left to export.
+                            if export_adapter:
                                 print("Saving LoRA adapter...")
                                 model.model.save_pretrained(
                                     save_directory,
                                     max_shard_size=settings.max_shard_size,
                                 )
-                            else:
-                                print("Saving merged model...")
-                                merged_model = model.get_merged_model()
-                                merged_model.save_pretrained(
-                                    save_directory,
-                                    max_shard_size=settings.max_shard_size,
-                                )
-                                del merged_model
-                                empty_cache()
-                                model.tokenizer.save_pretrained(save_directory)
-                                if model.processor is not None:
-                                    model.processor.save_pretrained(save_directory)
+                            if export_merged:
+                                try:
+                                    print("Saving merged model...")
+                                    merged_model = model.get_merged_model()
+                                    merged_model.save_pretrained(
+                                        save_directory,
+                                        max_shard_size=settings.max_shard_size,
+                                    )
+                                    del merged_model
+                                    empty_cache()
+                                    model.tokenizer.save_pretrained(save_directory)
+                                    if model.processor is not None:
+                                        model.processor.save_pretrained(save_directory)
+                                finally:
+                                    # Merging deletes the LoRA weights from
+                                    # the memory, so we rebuild the trial model
+                                    # even when exporting the merged model failed.
+                                    # Without this rebuild, there would be no adapter
+                                    # left, so the user could not simply retry
+                                    # exporting from this menu. Otherwise, it would
+                                    # require reselecting a trial again.
+                                    reset_trial_model()
 
                             print(f"Model saved to [bold]{save_directory}[/].")
 
@@ -1116,9 +1171,6 @@ def run():
                                         print(
                                             f"[bold]{filename}:[/] [red]File not found[/]"
                                         )
-
-                            if strategy != ExportStrategy.ADAPTER:
-                                reset_trial_model()
 
                         case "upload":
                             # We don't use huggingface_hub.login() because that stores the token on disk,
@@ -1240,7 +1292,16 @@ def run():
                             else:
                                 reproducibility_information = "none"
 
-                            if strategy == ExportStrategy.ADAPTER:
+                            export_adapter, export_merged = _decide_what_to_export(
+                                strategy
+                            )
+
+                            # Export the adapter before the merged model.
+                            # After merging the LoRA weights into the base
+                            # model, the separate LoRA weights are deleted
+                            # from the memory. If the merged model were exported
+                            # first, there would be no adapter left to export.
+                            if export_adapter:
                                 print("Uploading LoRA adapter...")
                                 model.model.push_to_hub(
                                     repo_id,  # ty: ignore[invalid-argument-type]
@@ -1248,28 +1309,38 @@ def run():
                                     max_shard_size=settings.max_shard_size,
                                     token=token,
                                 )
-                            else:
-                                print("Uploading merged model...")
-                                merged_model = model.get_merged_model()
-                                merged_model.push_to_hub(
-                                    repo_id,  # ty: ignore[invalid-argument-type]
-                                    private=private,
-                                    max_shard_size=settings.max_shard_size,
-                                    token=token,
-                                )
-                                del merged_model
-                                empty_cache()
-                                model.tokenizer.push_to_hub(
-                                    repo_id,
-                                    private=private,
-                                    token=token,
-                                )
-                                if model.processor is not None:
-                                    model.processor.push_to_hub(
+                            if export_merged:
+                                try:
+                                    print("Uploading merged model...")
+                                    merged_model = model.get_merged_model()
+                                    merged_model.push_to_hub(
+                                        repo_id,  # ty: ignore[invalid-argument-type]
+                                        private=private,
+                                        max_shard_size=settings.max_shard_size,
+                                        token=token,
+                                    )
+                                    del merged_model
+                                    empty_cache()
+                                    model.tokenizer.push_to_hub(
                                         repo_id,
                                         private=private,
                                         token=token,
                                     )
+                                    if model.processor is not None:
+                                        model.processor.push_to_hub(
+                                            repo_id,
+                                            private=private,
+                                            token=token,
+                                        )
+                                finally:
+                                    # Merging deletes the LoRA weights from
+                                    # the memory, so we rebuild the trial model
+                                    # even when exporting the merged model failed.
+                                    # Without this rebuild, there would be no adapter
+                                    # left, so the user could not simply retry
+                                    # exporting from this menu. Otherwise, it would
+                                    # require reselecting a trial again.
+                                    reset_trial_model()
 
                             card = load_base_model_card(settings)
                             if card is not None:
@@ -1413,9 +1484,6 @@ def run():
                                         print(
                                             f"[bold]{filename}:[/] [red]File not found[/]"
                                         )
-
-                            if strategy != ExportStrategy.ADAPTER:
-                                reset_trial_model()
 
                         case "chat":
                             print()
@@ -1561,6 +1629,15 @@ def run():
                         print(f"[red]Error:\n{formatted}[/]")
                     else:
                         print(f"[red]Error: {formatted}[/]")
+
+                    # With a predefined trial and action, the program ends here without
+                    # asking what to do next, so it must report the failure itself.
+                    if (
+                        # When reproducing, there is only one trial.
+                        (settings.trial_index is not None or reproduction_mode)
+                        and settings.model_action is not None
+                    ):
+                        raise SystemExit(1)
 
 
 def main():
