@@ -78,7 +78,7 @@ Application     sha256sum.exe                                      0.0.0.0    C:
 uv run run_tests.py
 ```
 
-The output hashes should **FAIL** against the `Valid hashes` in `SHA256SUMS.LABEL` file of the test model you added. This is **expected** since Heretic modifies the model. Without **Step 2**, the test model's folder will simply be ignored because it will not have a checksums file to compare against.
+The output hashes should **FAIL** against the `Valid hashes` in `SHA256SUMS.LABEL` file of the test model you added. This is **expected** since Heretic modifies the model. Without **Step 2**, the test model's folder will be skipped *(and listed as skipped at the end of the run)* because it will not have a checksums file to compare against.
 
 4. After that, go to the output folder `TEST_MODEL_DIR/model` and re-generate the actual hashes based on the system you are using.
 
