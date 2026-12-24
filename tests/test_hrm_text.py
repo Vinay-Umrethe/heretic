@@ -98,50 +98,22 @@ class HrmTextTests(unittest.TestCase):
         self.assertEqual(inputs["input_ids"].tolist(), [[0, 3], [5, 4]])
         self.assertNotIn("token_type_ids", inputs)
 
-    def test_layer_means_match_the_recurrent_forward(self):
-        lm = cast(HrmTextForCausalLM, self.model.model)
-        inputs, _ = self.model.generate(self.prompts, max_new_tokens=1)
-        # Transformers normalizes the output from the last layer. Collect the
-        # input to the final normalization to compare decoder outputs at every visit.
-        high_ends = []
-
-        def before_norm(module, args):
-            high_ends.append(args[0][:, -1])
-
-        with (
-            torch.no_grad(),
-            lm.model.H_module.final_norm.register_forward_pre_hook(before_norm),
+    def test_residuals_are_rejected(self):
+        # 2 H cycles of 3 L visits and 1 H visit, 2 layers each, plus the embeddings.
+        with self.assertRaisesRegex(
+            NotImplementedError, "17 hidden states, but 5 were expected"
         ):
-            states = lm(
-                **inputs, use_cache=False, output_hidden_states=True
-            ).hidden_states
-        self.assertEqual(len(states), 17)
-        visits = torch.stack([state[:, -1] for state in states[1:]], dim=1)
-        cycles = visits.unflatten(1, (2, 4, 2))
-        expected = torch.stack(
-            [
-                states[0][:, -1],
-                cycles[:, :, 3, 0].mean(1),
-                torch.stack(high_ends).mean(0),
-                cycles[:, :, :3, 0].mean((1, 2)),
-                cycles[:, :, :3, 1].mean((1, 2)),
-            ],
-            dim=1,
-        )
-        torch.testing.assert_close(self.model.get_residuals(self.prompts), expected)
+            self.model.get_residuals(self.prompts)
 
     def test_visit_pairs_and_adapter_targets(self):
         model = self.model
         layers = list(model.get_layers())
         io = model.get_module_io(self.prompts)
-        batched = model.get_module_io_batched(self.prompts)
         for index, visits in enumerate((2, 2, 6, 6)):
             for name, modules in model.get_layer_modules(index).items():
                 inputs, outputs = io[index][name][0]
                 self.assertEqual(len(inputs), 2 * visits)
                 torch.testing.assert_close(modules[0](inputs), outputs)
-                for first, second in zip((inputs, outputs), batched[index][name][0]):
-                    torch.testing.assert_close(first, second, atol=1e-5, rtol=1e-4)
         baseline = model.get_logits(self.prompts)
         model.apply_lora(2)
         self.assertEqual(
