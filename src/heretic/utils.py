@@ -25,7 +25,7 @@ from datasets.config import DATASET_STATE_JSON_FILENAME
 from datasets.download.download_manager import DownloadMode
 from datasets.utils.info_utils import VerificationMode
 from huggingface_hub import ModelCard
-from huggingface_hub.errors import RemoteEntryNotFoundError
+from huggingface_hub.errors import EntryNotFoundError
 from huggingface_hub.utils import validate_repo_id
 from optuna import Trial
 from optuna.study import StudyDirection
@@ -356,8 +356,8 @@ def load_base_model_card(settings: Settings) -> ModelCard | None:
         card_path = huggingface_hub.hf_hub_download(
             settings.model, filename, revision=settings.model_commit
         )
-    except RemoteEntryNotFoundError:
-        return ModelCard("---\n{}\n---\n")
+    except EntryNotFoundError:
+        return None
     return ModelCard.load(card_path)
 
 

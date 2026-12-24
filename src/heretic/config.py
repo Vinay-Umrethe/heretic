@@ -205,7 +205,11 @@ class Settings(BaseSettings):
 
     model_commit: str | None = Field(
         default=None,
-        description="Hugging Face commit hash of the model.",
+        description=(
+            "Hugging Face commit hash of the base model. By default, Heretic resolves "
+            "the current commit when loading the model and saves it in the checkpoint "
+            "so that resumed runs use the same revision."
+        ),
     )
 
     evaluate_model: str | None = Field(

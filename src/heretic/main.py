@@ -1180,8 +1180,12 @@ def run():
                             if strategy is None:
                                 continue
 
-                            # Reproduction requires pinned Hub revisions of the base
-                            # model and all datasets, and built-in plugins only.
+                            # Reproducibility requires that the model and all datasets
+                            # are available on the Hugging Face Hub (not local paths),
+                            # that all datasets are pinned to a commit (an unpinned
+                            # dataset was likely loaded from a local cache), and that
+                            # only built-in plugins are used (external plugins cannot
+                            # be resolved when reproducing).
                             dataset_specifications: list[DatasetSpecification] = [
                                 *evaluator.get_dataset_specifications(),
                                 *modifier.get_dataset_specifications(),
@@ -1269,24 +1273,26 @@ def run():
 
                             card = load_base_model_card(settings)
                             if card is not None:
-                                assert isinstance(card.data, ModelCardData)
-                                if card.data.tags is None:
-                                    card.data.tags = []
-                                if "heretic" not in card.data.tags:
-                                    card.data.tags.append("heretic")
+                                if card.data is None:
+                                    card.data = ModelCardData()
+                                card_data = cast(ModelCardData, card.data)
+                                if card_data.tags is None:
+                                    card_data.tags = []
+                                if "heretic" not in card_data.tags:
+                                    card_data.tags.append("heretic")
                                 for tag in settings.upload_tags:
-                                    if tag not in card.data.tags:
-                                        card.data.tags.append(tag)
+                                    if tag not in card_data.tags:
+                                        card_data.tags.append(tag)
                                 if (
                                     reproducibility_information != "none"
-                                    and "reproducible" not in card.data.tags
+                                    and "reproducible" not in card_data.tags
                                 ):
-                                    card.data.tags.append("reproducible")
+                                    card_data.tags.append("reproducible")
 
                                 # Must be a Hugging Face Hub repository ID,
                                 # so local paths are excluded.
                                 if is_hf_path(settings.model):
-                                    card.data.base_model = settings.model
+                                    card_data.base_model = settings.model
 
                                 # If the user opted in to share the reproducibility information,
                                 # then we add the datasets that were used, in the `datasets` field
@@ -1306,7 +1312,7 @@ def run():
                                         )
                                     )
                                     if datasets:
-                                        card.data.datasets = datasets
+                                        card_data.datasets = datasets
 
                                 card.text = (
                                     get_readme_intro(

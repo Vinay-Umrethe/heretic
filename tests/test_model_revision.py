@@ -31,13 +31,14 @@ class ModelRevisionTests(unittest.TestCase):
         self.enterContext(patch.object(constants, "HF_HUB_CACHE", str(self.directory)))
         repository = self.directory / "models--org--base"
         self.main = repository / "refs" / "main"
+        self.snapshots = repository / "snapshots"
         self.main.parent.mkdir(parents=True)
         self.main.write_text(VISION_COMMIT)
         for commit, config in [
             (TEXT_COMMIT, {}),
             (VISION_COMMIT, {"vision_config": {}}),
         ]:
-            snapshot = repository / "snapshots" / commit
+            snapshot = self.snapshots / commit
             snapshot.mkdir(parents=True)
             (snapshot / "config.json").write_text(json.dumps(config))
             (snapshot / "README.md").write_text(f"---\nlanguage: en\n---\n{commit}")
@@ -140,16 +141,19 @@ class ModelRevisionTests(unittest.TestCase):
         assert card is not None
         self.assertEqual(card.text.strip(), TEXT_COMMIT)
 
-    def test_commit_without_a_readme_still_allows_a_new_card(self) -> None:
+    def test_commit_without_a_readme_returns_no_card(self) -> None:
         settings = InitOnlySettings(model=MODEL, model_commit=TEXT_COMMIT)
         with patch(
             "heretic.utils.huggingface_hub.hf_hub_download",
             side_effect=RemoteEntryNotFoundError("missing", response=Mock()),
         ):
-            card = load_base_model_card(settings)
+            self.assertIsNone(load_base_model_card(settings))
 
-        assert card is not None
-        self.assertEqual(card.text, "")
+    def test_missing_cached_readme_returns_no_card_offline(self) -> None:
+        settings = InitOnlySettings(model=MODEL, model_commit=TEXT_COMMIT)
+        (self.snapshots / TEXT_COMMIT / "README.md").unlink()
+
+        self.assertIsNone(load_base_model_card(settings))
 
     def test_export_preserves_original_commit_when_main_has_moved(self) -> None:
         settings = InitOnlySettings(model=MODEL, model_commit=TEXT_COMMIT)
