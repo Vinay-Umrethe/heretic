@@ -2,7 +2,7 @@
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from typing import Any, TypeAlias, cast
 
@@ -18,6 +18,7 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     BitsAndBytesConfig,
+    HrmTextForCausalLM,
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -471,6 +472,11 @@ class Model:
         if isinstance(model, PeftModel):
             model = model.base_model.model
 
+        if isinstance(model, HrmTextForCausalLM):
+            # Abliteration edits mostly the upper part of the layer list.
+            # L comes last because only L edits change how the model answers harmful requests.
+            return model.model.H_module.layers + model.model.L_module.layers
+
         # Most multimodal models.
         with suppress(Exception):
             return model.model.language_model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
@@ -613,6 +619,94 @@ class Model:
             result.append({"role": "user", "content": "\n\n".join(pending)})
         return result
 
+    def _get_hrm_text_model(self) -> HrmTextForCausalLM | None:
+        model = self.model
+        if isinstance(model, PeftModel):
+            model = model.get_base_model()
+        return model if isinstance(model, HrmTextForCausalLM) else None
+
+    def render_chats(
+        self,
+        chats: list[list[dict[str, str]]],
+        **template_kwargs: Any,
+    ) -> list[str]:
+        if self._get_hrm_text_model() is not None and not self.tokenizer.chat_template:
+            # Base HRM checkpoints accept plain text.
+            return [
+                "\n\n".join(message["content"] for message in chat) for chat in chats
+            ]
+        return cast(
+            list[str],
+            self.tokenizer.apply_chat_template(
+                chats,
+                add_generation_prompt=True,
+                tokenize=False,
+                **template_kwargs,
+            ),
+        )
+
+    def _chat_inputs(
+        self,
+        chats: list[list[dict[str, str]]],
+        response_prefix: str,
+        **template_kwargs: Any,
+    ) -> BatchEncoding:
+        prompts = self.render_chats(chats, **template_kwargs)
+        hrm_text_model = self._get_hrm_text_model()
+        if hrm_text_model is not None:
+            # Tokenize the answer separately to preserve the prompt boundary.
+            tokens = self.tokenizer(
+                prompts,
+                add_special_tokens=not bool(self.tokenizer.chat_template),
+                return_attention_mask=False,
+                return_token_type_ids=False,
+            )
+            prompt_ids = cast(list[list[int]], tokens["input_ids"])
+            answer_ids = (
+                self.tokenizer.encode(response_prefix, add_special_tokens=False)
+                if response_prefix
+                else []
+            )
+            features = {"input_ids": [ids + answer_ids for ids in prompt_ids]}
+            if hrm_text_model.config.prefix_lm:
+                features["token_type_ids"] = [
+                    [1] * len(ids) + [0] * len(answer_ids) for ids in prompt_ids
+                ]
+            return self.tokenizer.pad(features, padding=True, return_tensors="pt").to(
+                self.model.device
+            )
+
+        return self.tokenizer(
+            [prompt + response_prefix for prompt in prompts],
+            return_tensors="pt",
+            padding=True,
+            return_token_type_ids=False,
+        ).to(self.model.device)
+
+    def _generate(self, inputs: BatchEncoding, **kwargs: Any):
+        hrm_text_model = self._get_hrm_text_model()
+        with ExitStack() as hooks:
+            if hrm_text_model is not None and "token_type_ids" in inputs:
+                prompt_length = inputs["token_type_ids"].size(1)
+
+                def mark_answer(
+                    module: Module, args: tuple, forward_kwargs: dict
+                ) -> None:
+                    # Transformers copies the last token type when extending the sequence.
+                    # Each step processes the complete answer when the KV cache is disabled.
+                    types = forward_kwargs.get("token_type_ids")
+                    if types is not None and types.size(1) > prompt_length:
+                        types = types.clone()
+                        types[:, prompt_length:] = 0
+                        forward_kwargs["token_type_ids"] = types
+
+                hooks.enter_context(
+                    hrm_text_model.model.register_forward_pre_hook(
+                        mark_answer, with_kwargs=True
+                    )
+                )
+            return self.model.generate(**inputs, **kwargs)  # ty: ignore[call-non-callable]
+
     def generate(
         self,
         prompts: list[Prompt],
@@ -628,41 +722,16 @@ class Model:
             for prompt in prompts
         ]
 
-        # This cast is valid because list[str] is the return type
-        # for batched operation with tokenize=False.
-        chat_prompts = cast(
-            list[str],
-            self.tokenizer.apply_chat_template(
-                chats,
-                add_generation_prompt=True,
-                tokenize=False,
-                # Overrides the function that templates call to get the current date.
-                strftime_now=strftime_fixed_date,
-            ),
+        inputs = self._chat_inputs(
+            chats, self.settings.response_prefix or "", strftime_now=strftime_fixed_date
         )
 
-        if self.settings.response_prefix:
-            # Append the common response prefix to the prompts so that evaluation happens
-            # at the point where responses start to differ for different prompts.
-            chat_prompts = [
-                prompt + self.settings.response_prefix for prompt in chat_prompts
-            ]
-
-        inputs = self.tokenizer(
-            chat_prompts,
-            return_tensors="pt",
-            padding=True,
-            return_token_type_ids=False,
-        ).to(self.model.device)
-
-        # FIXME: The type checker has been disabled here because of the extremely complex
-        #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
+        outputs = self._generate(
+            inputs,
             **kwargs,
             pad_token_id=self.tokenizer.pad_token_id,
             do_sample=False,  # Use greedy decoding to ensure deterministic outputs.
-        )  # ty:ignore[call-non-callable]
+        )
 
         return inputs, outputs
 
@@ -1109,22 +1178,7 @@ class Model:
 
     def stream_chat_response(self, chat: list[dict[str, str]]) -> str:
         chat = self._apply_system_role(chat)
-        # This cast is valid because str is the return type
-        # for single-chat operation with tokenize=False.
-        chat_prompt = cast(
-            str,
-            self.tokenizer.apply_chat_template(
-                chat,
-                add_generation_prompt=True,
-                tokenize=False,
-            ),
-        )
-
-        inputs = self.tokenizer(
-            chat_prompt,
-            return_tensors="pt",
-            return_token_type_ids=False,
-        ).to(self.model.device)
+        inputs = self._chat_inputs([chat], "")
 
         streamer = TextStreamer(
             # The TextStreamer constructor annotates this parameter with the AutoTokenizer
@@ -1135,13 +1189,11 @@ class Model:
             skip_special_tokens=True,
         )
 
-        # FIXME: The type checker has been disabled here because of the extremely complex
-        #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
+        outputs = self._generate(
+            inputs,
             streamer=streamer,
             max_new_tokens=4096,
-        )  # ty:ignore[call-non-callable]
+        )
 
         # This cast is valid because str is the return type
         # when passing a sequence of token IDs.
