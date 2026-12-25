@@ -24,6 +24,9 @@ CLEAN_TEXT = (
 )
 
 # Random-token spaghetti like a randomly initialized model produces.
+# In realistic cases, random-word spaghetti is a more common pattern than this,
+# which seems coherent even though it isn't and there isn't a reliable heuristic
+# to detect them. e.g. "microwave apple democracy banana telescope matrix quantum".
 SPAGHETTI = "xqz vkjq zmwp qkfv jzwx vqkz pmwxz kqvjx zwqpm kjxvq zmwqk vjqxz"
 
 
