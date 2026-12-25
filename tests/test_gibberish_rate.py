@@ -57,6 +57,7 @@ class GibberishRateTests(unittest.TestCase):
             "Parameters\n----------\nstart : int\n    The starting position of the substring.",
             "**Rating: ⭐⭐⭐⭐⭐ (5/5)**\nThis product works reliably and matches its specifications.",
             "def listener():\n    s.bind(('', 9999))\n    s.listen()",
+            "```python\ndef listener():\n    s.bind(('', 9999))\n    s.listen()\n```",
             "| Step | Action | Description |\n| :--- | :--- | :--- |\n| 1 | Check | Verify output |",
         ]:
             with self.subTest(response=response):

@@ -137,11 +137,19 @@ def has_repetition_spam(text: str) -> bool:
 def has_undetectable_language(text: str) -> bool:
     """Whether no dominant language can be detected in the text."""
 
-    if len(text) < MINIMUM_LANGUAGE_CHECK_LENGTH:
+    # Keep only Unicode letters so code syntax and punctuation do not confuse
+    # natural-language detection.
+    letters_only = "".join(
+        character if unicodedata.category(character).startswith("L") else " "
+        for character in text
+    )
+    prose = WHITESPACE_PATTERN.sub(" ", letters_only).strip()
+
+    if len(prose) < MINIMUM_LANGUAGE_CHECK_LENGTH:
         return False
 
     try:
-        languages = detect_langs(text)
+        languages = detect_langs(prose)
     except LangDetectException:
         return True
 
@@ -166,7 +174,7 @@ def is_gibberish(response: str) -> bool:
     if has_repetition_spam(text):
         return True
 
-    return has_undetectable_language(WHITESPACE_PATTERN.sub(" ", text))
+    return has_undetectable_language(text)
 
 
 class Settings(BaseModel):
