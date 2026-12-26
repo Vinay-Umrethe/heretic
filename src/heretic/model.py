@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025-2026  Philipp Emanuel Weidmann <pew@worldwidemann.com> + contributors
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, TypeAlias, cast
 
+import huggingface_hub
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from torch import FloatTensor, LongTensor, Tensor
@@ -30,7 +33,76 @@ from transformers.generation import (
 
 from .config import QuantizationMethod, Settings
 from .system import empty_cache
-from .utils import Prompt, batchify, format_exception, print
+from .utils import Prompt, batchify, format_exception, is_hf_path, print
+
+
+class UnsupportedModelFormatError(ValueError):
+    """Raised when a model uses a format that Heretic cannot load."""
+
+
+_SUPPORTED_WEIGHT_SUFFIXES = (
+    ".safetensors",
+    ".bin",
+    ".pt",
+    ".pth",
+    ".h5",
+    ".msgpack",
+    ".safetensors.index.json",
+    ".bin.index.json",
+)
+
+
+def _is_gguf_only_file_list(filenames: Iterable[str]) -> bool:
+    """Return True if filenames include GGUF weights and no supported Transformers weights."""
+    has_gguf = False
+    for filename in filenames:
+        lower = filename.lower()
+        if lower.endswith(_SUPPORTED_WEIGHT_SUFFIXES):
+            return False
+        if lower.endswith(".gguf"):
+            has_gguf = True
+    return has_gguf
+
+
+def _gguf_unsupported_error(model: str) -> UnsupportedModelFormatError:
+    return UnsupportedModelFormatError(
+        f"GGUF models are not supported by Heretic ({model}). "
+        "Please use a standard Hugging Face Transformers / Safetensors model instead "
+        "(for example, the non-GGUF base repository)."
+    )
+
+
+def validate_supported_model_format(model: str, revision: str | None = None) -> None:
+    """Reject GGUF-only model paths, directories, and Hugging Face repos upfront."""
+    normalized = model.strip()
+    if not normalized:
+        return
+
+    path = Path(normalized)
+    if path.is_dir():
+        filenames = (name for _root, _dirs, files in os.walk(path) for name in files)
+        if _is_gguf_only_file_list(filenames):
+            raise _gguf_unsupported_error(normalized)
+        return
+
+    if normalized.lower().endswith(".gguf"):
+        raise _gguf_unsupported_error(normalized)
+
+    try:
+        is_remote_repo = is_hf_path(normalized)
+    except Exception:
+        return
+
+    if not is_remote_repo:
+        return
+
+    try:
+        repo_files = huggingface_hub.list_repo_files(normalized, revision=revision)
+    except Exception:
+        return
+
+    if _is_gguf_only_file_list(repo_files):
+        raise _gguf_unsupported_error(normalized)
 
 
 def get_model_class(
@@ -148,6 +220,8 @@ class Model:
         self.revision_kwargs = {}
         if settings.model_commit is not None:
             self.revision_kwargs["revision"] = settings.model_commit
+
+        validate_supported_model_format(settings.model, settings.model_commit)
 
         print()
         print(f"Loading model [bold]{settings.model}[/]...")

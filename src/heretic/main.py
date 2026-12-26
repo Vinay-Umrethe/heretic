@@ -88,7 +88,7 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
-from .model import Model, get_model_class
+from .model import Model, UnsupportedModelFormatError, get_model_class
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
 from .reproduce import (
@@ -446,7 +446,11 @@ def run():
             backend = JournalFileBackend(study_checkpoint_file, lock_obj=lock_obj)
             storage = JournalStorage(backend)
 
-    model = Model(settings)
+    try:
+        model = Model(settings)
+    except UnsupportedModelFormatError as error:
+        print(f"[red]Error: {escape(str(error))}[/]")
+        raise SystemExit(1) from None
     print()
     print_memory_usage()
 
