@@ -124,6 +124,59 @@ def chat_template_supports_system_role(tokenizer: PreTrainedTokenizerBase) -> bo
     return sentinel in rendered
 
 
+def _probe_chat_template_thinking(
+    tokenizer: PreTrainedTokenizerBase,
+) -> tuple[bool, bool | None]:
+    probe = [{"role": "user", "content": "Hi"}]
+    try:
+        enabled = cast(
+            str,
+            tokenizer.apply_chat_template(
+                probe,
+                add_generation_prompt=True,
+                tokenize=False,
+                enable_thinking=True,
+            ),
+        )
+        disabled = cast(
+            str,
+            tokenizer.apply_chat_template(
+                probe,
+                add_generation_prompt=True,
+                tokenize=False,
+                enable_thinking=False,
+            ),
+        )
+    except Exception:
+        return False, None
+    if enabled == disabled:
+        return False, None
+    try:
+        default = cast(
+            str,
+            tokenizer.apply_chat_template(
+                probe,
+                add_generation_prompt=True,
+                tokenize=False,
+            ),
+        )
+    except Exception:
+        return True, None
+    return True, default == enabled
+
+
+def chat_template_supports_thinking(tokenizer: PreTrainedTokenizerBase) -> bool:
+    # Some chat templates (e.g. Qwen3) accept an enable_thinking kwarg to switch
+    # Chain-of-Thought output on or off; others ignore or reject it.
+    supports, _ = _probe_chat_template_thinking(tokenizer)
+    return supports
+
+
+def chat_template_default_thinking(tokenizer: PreTrainedTokenizerBase) -> bool | None:
+    _, default = _probe_chat_template_thinking(tokenizer)
+    return default
+
+
 # The list contains one element per layer.
 # Each element maps from the component name to a (possibly sparse) mapping
 # from the module index to an (input, output) tuple containing the I/O
@@ -140,6 +193,10 @@ class Model:
     dtype: torch.dtype
     # Whether the model's chat template accepts a system role (see __init__).
     supports_system_role: bool
+    # Whether the model's chat template honors enable_thinking (see __init__).
+    supports_thinking: bool
+    # Default thinking state of the chat template, or None if unsupported/unknown.
+    default_thinking: bool | None
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -183,6 +240,9 @@ class Model:
         # role. Templates that don't (e.g. Gemma 2) need the system prompt folded
         # into the first user message instead (see _apply_system_role).
         self.supports_system_role = chat_template_supports_system_role(self.tokenizer)
+        self.supports_thinking, self.default_thinking = _probe_chat_template_thinking(
+            self.tokenizer
+        )
 
         self.model = None
         self.max_memory = (
@@ -1107,8 +1167,15 @@ class Model:
 
         return torch.cat(logits, dim=0)
 
-    def stream_chat_response(self, chat: list[dict[str, str]]) -> str:
+    def _format_chat_prompt(
+        self,
+        chat: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> str:
         chat = self._apply_system_role(chat)
+        template_kwargs: dict[str, Any] = {}
+        if enable_thinking is not None and self.supports_thinking:
+            template_kwargs["enable_thinking"] = enable_thinking
         # This cast is valid because str is the return type
         # for single-chat operation with tokenize=False.
         chat_prompt = cast(
@@ -1117,8 +1184,25 @@ class Model:
                 chat,
                 add_generation_prompt=True,
                 tokenize=False,
+                **template_kwargs,
             ),
         )
+        # Models whose template ignores enable_thinking can still disable CoT
+        # by appending the detected CoT-closing response_prefix.
+        if (
+            enable_thinking is False
+            and not self.supports_thinking
+            and self.settings.response_prefix
+        ):
+            chat_prompt += self.settings.response_prefix
+        return chat_prompt
+
+    def stream_chat_response(
+        self,
+        chat: list[dict[str, str]],
+        enable_thinking: bool | None = None,
+    ) -> str:
+        chat_prompt = self._format_chat_prompt(chat, enable_thinking=enable_thinking)
 
         inputs = self.tokenizer(
             chat_prompt,
