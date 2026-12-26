@@ -151,17 +151,17 @@ class Model:
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
 
-        # Resolve once across all from_pretrained calls, including later reloads.
-        # ResolvedRevision is a str whose *string value* is the original ref
-        # (often "main"). Store the immutable commit in the checkpoint instead.
         self.base_model_id = settings.model
-        revision = resolve_revision(settings.model, settings.model_commit)
-        if isinstance(revision, ResolvedRevision):
-            settings.model_commit = revision.resolved
-            self.revision_pinned = True
-        else:
-            self.revision_pinned = False
-            if is_hf_path(settings.model):
+        self.revision_pinned = False
+        if is_hf_path(settings.model):
+            # Resolve once across all from_pretrained calls, including later reloads.
+            # ResolvedRevision is a str whose *string value* is the original ref
+            # (often "main"). Store the immutable commit in the checkpoint instead.
+            revision = resolve_revision(settings.model, settings.model_commit)
+            if isinstance(revision, ResolvedRevision):
+                settings.model_commit = revision.resolved
+                self.revision_pinned = True
+            else:
                 print(
                     "[yellow]Warning: Could not pin the base model commit. "
                     "Reproducibility information will be unavailable.[/]"

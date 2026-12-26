@@ -116,11 +116,12 @@ class ModelRevisionTests(unittest.TestCase):
 
     def test_local_directory_needs_no_hub_revision(self) -> None:
         (self.directory / "config.json").write_text("{}")
-        with patch("huggingface_hub.HfApi.resolve_revision") as resolve:
+        with patch("heretic.model.resolve_revision") as resolve:
             model = Model(InitOnlySettings(model=str(self.directory)))
 
         resolve.assert_not_called()
         self.assertFalse(model.revision_pinned)
+        self.tokenizer.assert_called_once_with(str(self.directory))
         self.assertNotIn("revision", self.text.call_args.kwargs)
 
     def test_evaluation_model_does_not_inherit_the_base_commit(self) -> None:

@@ -57,7 +57,7 @@ import warnings
 from importlib.metadata import version
 from os.path import commonprefix
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import huggingface_hub
 import IPython
@@ -1346,24 +1346,26 @@ def run():
                             if card is not None:
                                 if card.data is None:
                                     card.data = ModelCardData()
-                                card_data = cast(ModelCardData, card.data)
-                                if card_data.tags is None:
-                                    card_data.tags = []
-                                if "heretic" not in card_data.tags:
-                                    card_data.tags.append("heretic")
+                                if TYPE_CHECKING:
+                                    # The Hub types data as CardData on the base RepoCard.
+                                    assert isinstance(card.data, ModelCardData)
+                                if card.data.tags is None:
+                                    card.data.tags = []
+                                if "heretic" not in card.data.tags:
+                                    card.data.tags.append("heretic")
                                 for tag in settings.upload_tags:
-                                    if tag not in card_data.tags:
-                                        card_data.tags.append(tag)
+                                    if tag not in card.data.tags:
+                                        card.data.tags.append(tag)
                                 if (
                                     reproducibility_information != "none"
-                                    and "reproducible" not in card_data.tags
+                                    and "reproducible" not in card.data.tags
                                 ):
-                                    card_data.tags.append("reproducible")
+                                    card.data.tags.append("reproducible")
 
                                 # Must be a Hugging Face Hub repository ID,
                                 # so local paths are excluded.
                                 if is_hf_path(settings.model):
-                                    card_data.base_model = settings.model
+                                    card.data.base_model = settings.model
 
                                 # If the user opted in to share the reproducibility information,
                                 # then we add the datasets that were used, in the `datasets` field
@@ -1383,7 +1385,7 @@ def run():
                                         )
                                     )
                                     if datasets:
-                                        card_data.datasets = datasets
+                                        card.data.datasets = datasets
 
                                 card.text = (
                                     get_readme_intro(
