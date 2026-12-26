@@ -228,6 +228,48 @@ class Settings(BaseSettings):
         exclude=True,
     )
 
+    convert_mlx: str | None = Field(
+        default=None,
+        description=(
+            "If this directory path is set, then instead of modifying the model, "
+            "convert the model to MLX format and save it to that directory."
+        ),
+        exclude=True,
+    )
+
+    mlx_quantize: bool = Field(
+        default=False,
+        description="Whether to quantize weights when converting a model to MLX format.",
+        exclude=True,
+    )
+
+    mlx_q_bits: PositiveInt | None = Field(
+        default=None,
+        description="Bit width for MLX weight quantization (e.g. 4 or 8; uses mlx-lm default if unset).",
+        exclude=True,
+    )
+
+    mlx_q_group_size: PositiveInt | None = Field(
+        default=None,
+        description="Group size for MLX weight quantization (e.g. 64 or 128; uses mlx-lm default if unset).",
+        exclude=True,
+    )
+
+    mlx_q_mode: Literal["affine", "mxfp4", "nvfp4", "mxfp8"] = Field(
+        default="affine",
+        description='Quantization mode for MLX conversion (default: "affine").',
+        exclude=True,
+    )
+
+    mlx_dtype: Literal["float16", "bfloat16", "float32"] | None = Field(
+        default=None,
+        description=(
+            'Target floating-point dtype for MLX conversion ("float16", "bfloat16", '
+            '"float32", or unset to preserve the model dtype).'
+        ),
+        exclude=True,
+    )
+
     reproduce: str | None = Field(
         default=None,
         description=(
@@ -530,9 +572,9 @@ class Settings(BaseSettings):
         description="Number of additional trials to run, or unset to prompt the user.",
     )
 
-    model_action: Literal["save", "upload", "chat", "benchmark"] | None = Field(
+    model_action: Literal["save", "upload", "chat", "benchmark", "mlx"] | None = Field(
         default=None,
-        description='Action to take with the modified model: "save", "upload", "chat", "benchmark", or unset to prompt the user.',
+        description='Action to take with the modified model: "save", "upload", "mlx", "chat", "benchmark", or unset to prompt the user.',
     )
 
     save_directory: str | None = Field(

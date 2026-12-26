@@ -57,6 +57,7 @@ import warnings
 from importlib.metadata import version
 from os.path import commonprefix
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import huggingface_hub
@@ -88,6 +89,11 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
+from .mlx import (
+    MlxConversionError,
+    convert_to_mlx,
+    validate_mlx_conversion_ready,
+)
 from .model import Model, get_model_class
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
@@ -247,6 +253,8 @@ def run():
         and "--reproduce" not in sys.argv
         # No model has been explicitly provided.
         and "--model" not in sys.argv
+        # Do not mistake the --convert-mlx output directory for a positional model.
+        and not (len(sys.argv) >= 2 and sys.argv[-2] == "--convert-mlx")
         # The last argument is a parameter value rather than a flag (such as "--help").
         and not sys.argv[-1].startswith("-")
     ):
@@ -280,6 +288,34 @@ def run():
 
     if settings.collect_reproducibles is not None:
         collect_reproducibles(settings.collect_reproducibles)
+        return
+
+    if settings.convert_mlx is not None:
+        if not settings.model.strip():
+            print("[red]Error: A model must be specified for --convert-mlx.[/]")
+            raise SystemExit(2)
+
+        print(
+            f"Converting [bold]{escape(settings.model)}[/] to MLX format at "
+            f"[bold]{escape(settings.convert_mlx)}[/]..."
+        )
+        try:
+            output_path = convert_to_mlx(
+                settings.model,
+                settings.convert_mlx,
+                quantize=settings.mlx_quantize,
+                q_bits=settings.mlx_q_bits,
+                q_group_size=settings.mlx_q_group_size,
+                q_mode=settings.mlx_q_mode,
+                dtype=settings.mlx_dtype,
+                revision=settings.model_commit,
+                trust_remote_code=False,
+            )
+        except MlxConversionError as error:
+            print(f"[red]Error: {escape(str(error))}[/]")
+            raise SystemExit(1) from None
+
+        print(f"MLX model saved to [bold]{escape(str(output_path))}[/].")
         return
 
     reproduction_mode = settings.reproduce is not None
@@ -1059,6 +1095,10 @@ def run():
                                 value="upload",
                             ),
                             Choice(
+                                title="Convert and save the model in MLX format",
+                                value="mlx",
+                            ),
+                            Choice(
                                 title="Chat with the model",
                                 value="chat",
                             ),
@@ -1492,6 +1532,65 @@ def run():
                                         print(
                                             f"[bold]{filename}:[/] [red]File not found[/]"
                                         )
+
+                        case "mlx":
+                            mlx_directory = ask_if_unset(
+                                settings.save_directory,
+                                questionary.path(
+                                    "Path to the MLX output folder:",
+                                    only_directories=True,
+                                ),
+                            )
+                            if not mlx_directory:
+                                continue
+
+                            # Validate upfront before merging so missing MLX
+                            # dependencies or invalid options fail fast.
+                            validate_mlx_conversion_ready(
+                                mlx_directory,
+                                dtype=settings.mlx_dtype,
+                                q_mode=settings.mlx_q_mode,
+                            )
+
+                            with TemporaryDirectory() as temp_directory:
+                                try:
+                                    print("Merging model for MLX conversion...")
+                                    merged_model = model.get_merged_model()
+                                    merged_model.save_pretrained(
+                                        temp_directory,
+                                        max_shard_size=settings.max_shard_size,
+                                    )
+                                    del merged_model
+                                    empty_cache()
+                                    model.tokenizer.save_pretrained(temp_directory)
+                                    if model.processor is not None:
+                                        model.processor.save_pretrained(temp_directory)
+                                finally:
+                                    # Merging deletes the LoRA weights from
+                                    # the memory, so we rebuild the trial model
+                                    # even when exporting the merged model failed.
+                                    reset_trial_model()
+
+                                print(
+                                    f"Converting merged model to MLX format at "
+                                    f"[bold]{escape(str(mlx_directory))}[/]..."
+                                )
+                                output_path = convert_to_mlx(
+                                    temp_directory,
+                                    mlx_directory,
+                                    quantize=settings.mlx_quantize,
+                                    q_bits=settings.mlx_q_bits,
+                                    q_group_size=settings.mlx_q_group_size,
+                                    q_mode=settings.mlx_q_mode,
+                                    dtype=settings.mlx_dtype,
+                                    trust_remote_code=(
+                                        settings.model in model.trusted_models
+                                    ),
+                                )
+
+                            print(
+                                f"MLX model saved to [bold]{escape(str(output_path))}[/]."
+                            )
 
                         case "chat":
                             print()
