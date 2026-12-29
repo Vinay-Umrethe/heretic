@@ -57,7 +57,7 @@ import warnings
 from importlib.metadata import version
 from os.path import commonprefix
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import huggingface_hub
 import IPython
@@ -1346,9 +1346,7 @@ def run():
                             if card is not None:
                                 if card.data is None:
                                     card.data = ModelCardData()
-                                if TYPE_CHECKING:
-                                    # The Hub types data as CardData on the base RepoCard.
-                                    assert isinstance(card.data, ModelCardData)
+                                assert isinstance(card.data, ModelCardData)
                                 if card.data.tags is None:
                                     card.data.tags = []
                                 if "heretic" not in card.data.tags:
