@@ -87,7 +87,7 @@ class Settings(BaseModel):
 
     print_responses: bool = Field(
         default=False,
-        description="Whether to print the abliterated model's prompt/response pairs.",
+        description="Whether to print prompt/response pairs.",
     )
 
     prompts: DatasetSpecification = Field(
