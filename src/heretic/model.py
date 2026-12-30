@@ -28,8 +28,9 @@ from transformers.generation import (
     GenerateDecoderOnlyOutput,
 )
 
-from .config import QuantizationMethod, Settings
+from .config import QuantizationMethod, Settings, TierMode
 from .system import empty_cache
+from .tiered_loader import TieredModelManager
 from .utils import Prompt, batchify, format_exception, print
 
 
@@ -144,10 +145,20 @@ class Model:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.needs_reload = False
+        self.tiered_manager: TieredModelManager | None = None
 
         self.revision_kwargs = {}
         if settings.model_commit is not None:
             self.revision_kwargs["revision"] = settings.model_commit
+
+        if (
+            settings.tier_mode != TierMode.OFF
+            and settings.quantization == QuantizationMethod.BNB_4BIT
+        ):
+            raise ValueError(
+                "Tiered model loading is not supported with 4-bit bitsandbytes "
+                'quantization; set quantization = "none".'
+            )
 
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
@@ -197,27 +208,39 @@ class Model:
             print(f"* Trying dtype [bold]{dtype}[/]...")
 
             try:
-                quantization_config = self._get_quantization_config(dtype)
-
-                extra_kwargs = {}
-                # Only include quantization_config if it's not None
-                # (some models like gpt-oss have issues with explicit None).
-                if quantization_config is not None:
-                    extra_kwargs["quantization_config"] = quantization_config
-
-                self.model = get_model_class(settings.model).from_pretrained(
-                    settings.model,
-                    dtype=dtype,
-                    device_map=settings.device_map,
-                    max_memory=self.max_memory,
-                    trust_remote_code=True
-                    if settings.model in self.trusted_models
-                    else None,
-                    **self.revision_kwargs,
-                    **extra_kwargs,
+                trust_remote_code = (
+                    True if settings.model in self.trusted_models else None
                 )
+                if settings.tier_mode != TierMode.OFF:
+                    self.model, self.tiered_manager = TieredModelManager.load(
+                        settings.model,
+                        get_model_class(settings.model),
+                        dtype,
+                        settings,
+                        trust_remote_code=trust_remote_code,
+                        revision_kwargs=self.revision_kwargs,
+                    )
+                    self.dtype = self.tiered_manager.dtype
+                else:
+                    quantization_config = self._get_quantization_config(dtype)
 
-                self.dtype = self.model.dtype
+                    extra_kwargs = {}
+                    # Only include quantization_config if it's not None
+                    # (some models like gpt-oss have issues with explicit None).
+                    if quantization_config is not None:
+                        extra_kwargs["quantization_config"] = quantization_config
+
+                    self.model = get_model_class(settings.model).from_pretrained(
+                        settings.model,
+                        dtype=dtype,
+                        device_map=settings.device_map,
+                        max_memory=self.max_memory,
+                        trust_remote_code=trust_remote_code,
+                        **self.revision_kwargs,
+                        **extra_kwargs,
+                    )
+
+                    self.dtype = self.model.dtype
 
                 # If we reach this point and the model requires trust_remote_code,
                 # the user must have agreed when prompted to execute remote code,
@@ -241,6 +264,9 @@ class Model:
                     # use_cache=False,
                 )
             except Exception as error:
+                if self.tiered_manager is not None:
+                    self.tiered_manager.close()
+                    self.tiered_manager = None
                 self.model = None
                 empty_cache()
 
@@ -252,7 +278,11 @@ class Model:
 
                 continue
 
-            if settings.quantization == QuantizationMethod.BNB_4BIT:
+            if self.tiered_manager is not None:
+                print(f"* Tiered loading: {self.tiered_manager.plan.format_summary()}")
+                if self.tiered_manager.store.direct_io_active:
+                    print("* Direct SSD I/O (O_DIRECT): active")
+            elif settings.quantization == QuantizationMethod.BNB_4BIT:
                 print("* Quantized to 4-bit precision")
 
             break
@@ -260,13 +290,14 @@ class Model:
         if self.model is None:
             raise Exception("Failed to load model with all configured dtypes.")
 
-        check_model_resident(self.model)
+        if self.tiered_manager is None:
+            check_model_resident(self.model)
 
         print(f"* Transformer model with [bold]{len(self.get_layers())}[/] layers")
 
         all_components = {}
         for layer_index in range(len(self.get_layers())):
-            for component, modules in self.get_layer_modules(layer_index).items():
+            for component, modules in self._get_layer_modules(layer_index).items():
                 if component not in all_components:
                     all_components[component] = 0
                 all_components[component] += len(modules)
@@ -292,7 +323,7 @@ class Model:
         }
 
         for layer_index in range(len(self.get_layers())):
-            for modules in self.get_layer_modules(layer_index).values():
+            for modules in self._get_layer_modules(layer_index).values():
                 for module in modules:
                     full_name = module_id_to_full_name.get(id(module))
                     if full_name is not None:
@@ -315,6 +346,9 @@ class Model:
         # so the result is a PeftModel rather than a PeftMixedModel.
         self.model = cast(PeftModel, get_peft_model(self.model, self.peft_config))
 
+        if self.tiered_manager is not None:
+            self.tiered_manager.materialize_lora_adapters(self.model)
+
         # PEFT converts the sorted target_modules list to a set
         # and writes it back as a list in set order when saving.
         # That order varies between runs due to string hash
@@ -333,6 +367,67 @@ class Model:
         for name, module in self.model.named_modules():
             if ("lora_A" in name or "lora_B" in name) and hasattr(module, "weight"):
                 torch.nn.init.zeros_(module.weight)
+
+    def read_base_weight(
+        self,
+        module: Module,
+        device: torch.device | None = None,
+    ) -> Tensor:
+        """Return a module's base weight tensor, streaming from RAM/SSD if tiered."""
+        if self.tiered_manager is not None:
+            return self.tiered_manager.read_base_weight(module, device=device)
+        base_layer = getattr(module, "base_layer", module)
+        weight = cast(Tensor, base_layer.weight)
+        if device is not None and weight.device != device:
+            return weight.to(device)
+        return weight
+
+    def read_base_bias(
+        self,
+        module: Module,
+        device: torch.device | None = None,
+    ) -> Tensor | None:
+        """Return a module's base bias tensor, streaming from RAM/SSD if tiered."""
+        if self.tiered_manager is not None:
+            return self.tiered_manager.read_base_bias(module, device=device)
+        base_layer = getattr(module, "base_layer", module)
+        bias = cast(Tensor | None, getattr(base_layer, "bias", None))
+        if bias is None:
+            return None
+        if device is not None and bias.device != device:
+            return bias.to(device)
+        return bias
+
+    def release_transient_layers(self) -> None:
+        """Restore any transiently materialized RAM/SSD layers back to meta."""
+        tiered_manager = getattr(self, "tiered_manager", None)
+        if tiered_manager is not None:
+            tiered_manager.cleanup_transient()
+
+    def save_merged_model(
+        self,
+        save_directory: str,
+        max_shard_size: int | str,
+    ) -> None:
+        """Merge active LoRA adapters and save Safetensors weights to disk."""
+        self.release_transient_layers()
+        if self.tiered_manager is not None:
+            assert isinstance(self.model, PeftModel)
+            self.tiered_manager.save_merged_safetensors(self.model, save_directory)
+            return
+
+        merged_model = self.get_merged_model()
+        merged_model.save_pretrained(
+            save_directory,
+            max_shard_size=max_shard_size,
+        )
+        del merged_model
+        empty_cache()
+
+    def close(self) -> None:
+        if self.tiered_manager is not None:
+            self.tiered_manager.close()
+            self.tiered_manager = None
 
     def _get_quantization_config(self, dtype: str) -> BitsAndBytesConfig | None:
         """
@@ -362,6 +457,13 @@ class Model:
     def get_merged_model(self) -> PreTrainedModel:
         # Guard against calling this method at the wrong time.
         assert isinstance(self.model, PeftModel)
+
+        if self.tiered_manager is not None:
+            raise RuntimeError(
+                "In-memory merge_and_unload() is not supported while tiered loading is "
+                "active because cold base weights reside on RAM/SSD. Use "
+                "save_merged_model() to merge shard-by-shard to disk."
+            )
 
         # Check if we need special handling for quantized models
         if self.settings.quantization == QuantizationMethod.BNB_4BIT:
@@ -430,12 +532,29 @@ class Model:
             # Reset LoRA adapters to zero (identity transformation).
             # Zeroing A as well ensures that adapter weights of modules not modified
             # by the next trial don't depend on what previous trials did.
+            self.release_transient_layers()
             self._zero_lora_weights()
             return True
 
         # Purge existing model object from memory to make space.
+        if self.tiered_manager is not None:
+            self.tiered_manager.close()
+            self.tiered_manager = None
         self.model = None
         empty_cache()
+
+        trust_remote_code = True if self.settings.model in self.trusted_models else None
+        if self.settings.tier_mode != TierMode.OFF:
+            self.model, self.tiered_manager = TieredModelManager.load(
+                self.settings.model,
+                get_model_class(self.settings.model),
+                str(self.dtype).split(".")[-1],
+                self.settings,
+                trust_remote_code=trust_remote_code,
+                revision_kwargs=self.revision_kwargs,
+            )
+            self.needs_reload = False
+            return False
 
         quantization_config = self._get_quantization_config(
             str(self.dtype).split(".")[-1]
@@ -451,9 +570,7 @@ class Model:
             dtype=self.dtype,
             device_map=self.settings.device_map,
             max_memory=self.max_memory,
-            trust_remote_code=True
-            if self.settings.model in self.trusted_models
-            else None,
+            trust_remote_code=trust_remote_code,
             **self.revision_kwargs,
             **extra_kwargs,
         )
@@ -479,6 +596,12 @@ class Model:
         return model.model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
 
     def get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
+        tiered_manager = getattr(self, "tiered_manager", None)
+        if tiered_manager is not None and isinstance(self.model, PeftModel):
+            tiered_manager.activate_layer_for_modification(layer_index)
+        return self._get_layer_modules(layer_index)
+
+    def _get_layer_modules(self, layer_index: int) -> dict[str, list[Module]]:
         layer = self.get_layers()[layer_index]
 
         modules = {}
@@ -581,7 +704,7 @@ class Model:
         # Scan all layers because hybrid models (e.g. Qwen3.5 MoE) have different
         # components on different layers (some have self_attn, others linear_attn).
         for layer_index in range(len(self.get_layers())):
-            components.update(self.get_layer_modules(layer_index).keys())
+            components.update(self._get_layer_modules(layer_index).keys())
 
         return sorted(components)
 
@@ -657,12 +780,16 @@ class Model:
 
         # FIXME: The type checker has been disabled here because of the extremely complex
         #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
-            **kwargs,
-            pad_token_id=self.tokenizer.pad_token_id,
-            do_sample=False,  # Use greedy decoding to ensure deterministic outputs.
-        )  # ty:ignore[call-non-callable]
+        self.release_transient_layers()
+        try:
+            outputs = self.model.generate(
+                **inputs,
+                **kwargs,
+                pad_token_id=self.tokenizer.pad_token_id,
+                do_sample=False,  # Use greedy decoding to ensure deterministic outputs.
+            )  # ty:ignore[call-non-callable]
+        finally:
+            self.release_transient_layers()
 
         return inputs, outputs
 
@@ -758,11 +885,17 @@ class Model:
         )
 
         # The returned tensor has shape (prompt, layer, component).
+        common_device = hidden_states[-1].device
         residuals = torch.stack(
             # layer_hidden_states has shape (prompt, position, component),
             # so this extracts the hidden states at the end of each prompt,
             # and stacks them up over the layers.
-            [layer_hidden_states[:, -1, :] for layer_hidden_states in hidden_states],
+            [
+                layer_hidden_states[:, -1, :].to(common_device)
+                if layer_hidden_states.device != common_device
+                else layer_hidden_states[:, -1, :]
+                for layer_hidden_states in hidden_states
+            ],
             dim=1,
         )
 
@@ -946,9 +1079,14 @@ class Model:
             return hook
 
         hook_handles: list[RemovableHandle] = []
+        get_modules = (
+            self._get_layer_modules
+            if getattr(self, "tiered_manager", None) is not None
+            else self.get_layer_modules
+        )
 
         for layer_index in range(len(self.get_layers())):
-            for component, modules in self.get_layer_modules(layer_index).items():
+            for component, modules in get_modules(layer_index).items():
                 for module_index, module in enumerate(modules):
                     hook_handles.append(
                         module.register_forward_hook(
@@ -1137,11 +1275,15 @@ class Model:
 
         # FIXME: The type checker has been disabled here because of the extremely complex
         #        interplay between different generate() signatures and dynamic delegation.
-        outputs = self.model.generate(
-            **inputs,
-            streamer=streamer,
-            max_new_tokens=4096,
-        )  # ty:ignore[call-non-callable]
+        self.release_transient_layers()
+        try:
+            outputs = self.model.generate(
+                **inputs,
+                streamer=streamer,
+                max_new_tokens=4096,
+            )  # ty:ignore[call-non-callable]
+        finally:
+            self.release_transient_layers()
 
         # This cast is valid because str is the return type
         # when passing a sequence of token IDs.

@@ -39,6 +39,14 @@ class ExportStrategy(str, Enum):
     ADAPTER = "adapter"
 
 
+class TierMode(str, Enum):
+    OFF = "off"
+    AUTO = "auto"
+    VRAM = "vram"
+    HYBRID = "hybrid"
+    NVME = "nvme"
+
+
 class SingleDatasetSpecification(BaseModel):
     dataset: str = Field(
         description="Hugging Face dataset ID, or path to dataset on disk."
@@ -273,6 +281,69 @@ class Settings(BaseSettings):
     max_memory: dict[str, str] | None = Field(
         default=None,
         description='Maximum memory to allocate per device (e.g., { "0" = "20GB", "cpu" = "64GB" }).',
+    )
+
+    tier_mode: TierMode = Field(
+        default=TierMode.OFF,
+        description=(
+            "Tiered Safetensors loading mode across GPU VRAM, pinned host RAM, and NVMe SSD. "
+            'Options: "off" (default standard Transformers loading), '
+            '"auto" (select Mode A/B/C from available VRAM and RAM), '
+            '"vram" (Mode A: all layers in VRAM), '
+            '"hybrid" (Mode B: VRAM + pinned RAM), '
+            '"nvme" (Mode C: VRAM + pinned RAM + SSD streaming).'
+        ),
+    )
+
+    tier_vram_budget_gb: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "Optional explicit VRAM budget in GiB for tiered loading "
+            "(overrides automatic free VRAM minus tier_vram_reserve_mb)."
+        ),
+    )
+
+    tier_ram_budget_gb: float | None = Field(
+        default=None,
+        ge=0.0,
+        description=(
+            "Optional explicit host RAM budget in GiB for tiered loading "
+            "(overrides automatic available RAM minus tier_ram_reserve_gb)."
+        ),
+    )
+
+    tier_vram_reserve_mb: NonNegativeInt = Field(
+        default=1024,
+        description=(
+            "VRAM headroom in MiB to leave unallocated for activations, KV cache, "
+            "CUDA libraries, and LoRA adapters when tier_vram_budget_gb is unset."
+        ),
+    )
+
+    tier_ram_reserve_gb: float = Field(
+        default=8.0,
+        ge=0.0,
+        description=(
+            "Host RAM floor in GiB to leave free for the OS and Heretic runtime "
+            "when tier_ram_budget_gb is unset."
+        ),
+    )
+
+    tier_prefetch_layers: NonNegativeInt = Field(
+        default=1,
+        description=(
+            "Number of upcoming transformer layers to prefetch asynchronously "
+            "during forward passes in tiered loading mode."
+        ),
+    )
+
+    tier_direct_io: bool = Field(
+        default=True,
+        description=(
+            "Attempt O_DIRECT aligned reads (with POSIX_FADV_DONTNEED fallback) "
+            "when streaming Safetensors weights from SSD so OS page cache is not thrashed."
+        ),
     )
 
     offload_outputs_to_cpu: bool = Field(

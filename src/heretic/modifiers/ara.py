@@ -268,8 +268,13 @@ class ARA(Modifier[Parameters]):
                     # Cast to Linear to access weights and LoRA adapters.
                     module = cast(Linear, module)
 
+                    # We optimize the LoRA weights A and B.
+                    lora_A = cast(Tensor, module.lora_A["default"].weight)
+                    lora_B = cast(Tensor, module.lora_B["default"].weight)
+                    compute_device = lora_A.device
+
                     # We need the base weight in float32 to compute the effective weight.
-                    base_weight = cast(Tensor, module.base_layer.weight)
+                    base_weight = model.read_base_weight(module, device=compute_device)
                     quant_state = getattr(base_weight, "quant_state", None)
 
                     if quant_state is None:
@@ -287,10 +292,6 @@ class ARA(Modifier[Parameters]):
                         Tensor,
                         LA.vector_norm(W_base, dim=1, keepdim=True).detach(),
                     )
-
-                    # We optimize the LoRA weights A and B.
-                    lora_A = cast(Tensor, module.lora_A["default"].weight)
-                    lora_B = cast(Tensor, module.lora_B["default"].weight)
 
                     # Initialize A the same way PEFT does, but deterministically. See
                     # https://github.com/huggingface/peft/blob/v0.21.2/src/peft/tuners/lora/layer.py#L338
@@ -327,9 +328,9 @@ class ARA(Modifier[Parameters]):
                     # ARA only modifies the weight. If the module has a bias, the
                     # captured output includes it, so add it back to the modified output
                     # (after row normalization, which must not rescale the bias).
-                    bias = cast(Tensor | None, module.base_layer.bias)
+                    bias = model.read_base_bias(module, device=compute_device)
                     if bias is not None:
-                        bias = bias.detach().float().to(lora_A.device)
+                        bias = bias.detach().float().to(compute_device)
 
                     def objective(A: Tensor, B: Tensor) -> Tensor:
                         # input @ (W_base + B @ A).T

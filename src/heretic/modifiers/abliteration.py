@@ -373,15 +373,19 @@ class Abliteration(Modifier[Parameters]):
                     # lora_A = v^T W
 
                     # Use the FP32 residual direction directly (no downcast/upcast)
-                    # and move to the correct device.
-                    v = layer_residual_direction.to(module.weight.device)
+                    # and move to the LoRA adapter's device (base weights may be meta
+                    # when tiered loading is active).
+                    compute_device = cast(
+                        Tensor, module.lora_A["default"].weight
+                    ).device
+                    v = layer_residual_direction.to(compute_device)
 
-                    # Get W (dequantize if necessary).
+                    # Get W (dequantize if necessary, or stream from RAM/SSD if tiered).
                     #
                     # FIXME: This cast is valid only under the assumption that the original
                     #        module wrapped by the LoRA adapter has a weight attribute.
                     #        See the comment above for why this is currently not guaranteed.
-                    base_weight = cast(Tensor, module.base_layer.weight)
+                    base_weight = model.read_base_weight(module, device=compute_device)
                     quant_state = getattr(base_weight, "quant_state", None)
 
                     if quant_state is None:

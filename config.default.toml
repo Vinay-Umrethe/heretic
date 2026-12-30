@@ -27,6 +27,38 @@ device_map = "auto"
 # Maximum memory to allocate per device.
 # max_memory = { "0" = "20GB", "cpu" = "64GB" }
 
+# Tiered Safetensors loading mode across GPU VRAM, pinned host RAM, and NVMe SSD.
+# Options: "off" (default standard Transformers loading),
+# "auto" (select Mode A/B/C from available VRAM and RAM),
+# "vram" (Mode A: all layers in VRAM),
+# "hybrid" (Mode B: VRAM + pinned RAM),
+# "nvme" (Mode C: VRAM + pinned RAM + SSD streaming).
+tier_mode = "off"
+
+# Optional explicit VRAM budget in GiB for tiered loading
+# (overrides automatic free VRAM minus tier_vram_reserve_mb).
+# tier_vram_budget_gb = 10.0
+
+# Optional explicit host RAM budget in GiB for tiered loading
+# (overrides automatic available RAM minus tier_ram_reserve_gb).
+# tier_ram_budget_gb = 16.0
+
+# VRAM headroom in MiB to leave unallocated for activations, KV cache,
+# CUDA libraries, and LoRA adapters when tier_vram_budget_gb is unset.
+tier_vram_reserve_mb = 1024
+
+# Host RAM floor in GiB to leave free for the OS and Heretic runtime
+# when tier_ram_budget_gb is unset.
+tier_ram_reserve_gb = 8.0
+
+# Number of upcoming transformer layers to prefetch asynchronously
+# during forward passes in tiered loading mode.
+tier_prefetch_layers = 1
+
+# Attempt O_DIRECT aligned reads (with POSIX_FADV_DONTNEED fallback)
+# when streaming Safetensors weights from SSD so OS page cache is not thrashed.
+tier_direct_io = true
+
 # Whether to move intermediate analysis tensors (such as residuals and logprobs)
 # to CPU memory as soon as possible to reduce peak VRAM usage.
 # This lowers peak VRAM usage during residual analysis and evaluation,

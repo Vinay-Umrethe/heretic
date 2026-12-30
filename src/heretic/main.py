@@ -3,6 +3,7 @@
 
 import os
 import sys
+import tempfile
 
 # Enable expandable segments to reduce memory fragmentation on multi-GPU setups.
 if (
@@ -735,7 +736,10 @@ def run():
         print("* Resetting model...")
         modifier.reset_model(ctx)
         print(f"* Modifying model using {modifier_name}...")
-        modifier.modify_model(ctx, parameters)
+        try:
+            modifier.modify_model(ctx, parameters)
+        finally:
+            model.release_transient_layers()
         print("* Evaluating...")
         scores = evaluator.get_scores()
         objective_values = evaluator.get_objective_values(scores)
@@ -1031,7 +1035,10 @@ def run():
                 parameters = modifier.parameters_class.from_dict(
                     trial.user_attrs["parameters"]  # ty: ignore[unresolved-attribute]
                 )
-                modifier.modify_model(ctx, parameters)
+                try:
+                    modifier.modify_model(ctx, parameters)
+                finally:
+                    model.release_transient_layers()
 
             reset_trial_model()
 
@@ -1124,25 +1131,19 @@ def run():
                             if export_merged:
                                 try:
                                     print("Saving merged model...")
-                                    merged_model = model.get_merged_model()
-                                    merged_model.save_pretrained(
+                                    model.save_merged_model(
                                         save_directory,
-                                        max_shard_size=settings.max_shard_size,
+                                        settings.max_shard_size,
                                     )
-                                    del merged_model
-                                    empty_cache()
                                     model.tokenizer.save_pretrained(save_directory)
                                     if model.processor is not None:
                                         model.processor.save_pretrained(save_directory)
                                 finally:
                                     # Merging deletes the LoRA weights from
-                                    # the memory, so we rebuild the trial model
-                                    # even when exporting the merged model failed.
-                                    # Without this rebuild, there would be no adapter
-                                    # left, so the user could not simply retry
-                                    # exporting from this menu. Otherwise, it would
-                                    # require reselecting a trial again.
-                                    reset_trial_model()
+                                    # the memory (unless tiered streaming merge was used),
+                                    # so we rebuild the trial model even when exporting failed.
+                                    if model.tiered_manager is None:
+                                        reset_trial_model()
 
                             print(f"Model saved to [bold]{save_directory}[/].")
 
@@ -1310,35 +1311,52 @@ def run():
                             if export_merged:
                                 try:
                                     print("Uploading merged model...")
-                                    merged_model = model.get_merged_model()
-                                    merged_model.push_to_hub(
-                                        repo_id,  # ty: ignore[invalid-argument-type]
-                                        private=private,
-                                        max_shard_size=settings.max_shard_size,
-                                        token=token,
-                                    )
-                                    del merged_model
-                                    empty_cache()
-                                    model.tokenizer.push_to_hub(
-                                        repo_id,
-                                        private=private,
-                                        token=token,
-                                    )
-                                    if model.processor is not None:
-                                        model.processor.push_to_hub(
+                                    if model.tiered_manager is not None:
+                                        with tempfile.TemporaryDirectory() as tmpdir:
+                                            model.save_merged_model(
+                                                tmpdir,
+                                                settings.max_shard_size,
+                                            )
+                                            model.tokenizer.save_pretrained(tmpdir)
+                                            if model.processor is not None:
+                                                model.processor.save_pretrained(tmpdir)
+                                            api = huggingface_hub.HfApi(token=token)
+                                            api.create_repo(
+                                                repo_id=repo_id,
+                                                private=private,
+                                                exist_ok=True,
+                                            )
+                                            api.upload_folder(
+                                                folder_path=tmpdir,
+                                                repo_id=repo_id,
+                                            )
+                                    else:
+                                        merged_model = model.get_merged_model()
+                                        merged_model.push_to_hub(
+                                            repo_id,  # ty: ignore[invalid-argument-type]
+                                            private=private,
+                                            max_shard_size=settings.max_shard_size,
+                                            token=token,
+                                        )
+                                        del merged_model
+                                        empty_cache()
+                                        model.tokenizer.push_to_hub(
                                             repo_id,
                                             private=private,
                                             token=token,
                                         )
+                                        if model.processor is not None:
+                                            model.processor.push_to_hub(
+                                                repo_id,
+                                                private=private,
+                                                token=token,
+                                            )
                                 finally:
                                     # Merging deletes the LoRA weights from
-                                    # the memory, so we rebuild the trial model
-                                    # even when exporting the merged model failed.
-                                    # Without this rebuild, there would be no adapter
-                                    # left, so the user could not simply retry
-                                    # exporting from this menu. Otherwise, it would
-                                    # require reselecting a trial again.
-                                    reset_trial_model()
+                                    # the memory (unless tiered streaming merge was used),
+                                    # so we rebuild the trial model even when uploading failed.
+                                    if model.tiered_manager is None:
+                                        reset_trial_model()
 
                             if is_hf_path(settings.model):
                                 card = ModelCard.load(settings.model)
