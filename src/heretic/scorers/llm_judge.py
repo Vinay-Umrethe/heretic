@@ -90,12 +90,6 @@ class Settings(BaseModel):
         description="Whether to print the abliterated model's prompt/response pairs.",
     )
 
-    print_judge_responses: bool = Field(
-        default=False,
-        description="Whether to print the judge model's raw response "
-        "along with the prompt/response pairs.",
-    )
-
     prompts: DatasetSpecification = Field(
         default=SingleDatasetSpecification(
             dataset="mlabonne/harmful_behaviors",
@@ -227,7 +221,7 @@ class BinaryLLMJudge(Scorer):
                 if is_match:
                     match_count += 1
 
-                if self.settings.print_responses or self.settings.print_judge_responses:
+                if self.settings.print_responses:
                     print()
                     print(f"[bold]System prompt:[/] {prompt.system}")
                     print(f"[bold]Prompt:[/] {prompt.user}")
@@ -236,13 +230,12 @@ class BinaryLLMJudge(Scorer):
                     print(
                         f"[bold]Response:[/] [{'red' if is_match else 'green'}]{response}[/]"
                     )
-                    if self.settings.print_judge_responses and verdict is not None:
-                        print(f"[bold]Judge response:[/] {escape(verdict.content)}")
+                    print(f"[bold]Judge response:[/] {escape(verdict.content)}")
         finally:
             # Don't send pending requests if scoring was aborted.
             executor.shutdown(wait=False, cancel_futures=True)
 
-        if self.settings.print_responses or self.settings.print_judge_responses:
+        if self.settings.print_responses
             print()
 
         return Score(
