@@ -229,6 +229,27 @@ def _decide_what_to_export(strategy: ExportStrategy) -> tuple[bool, bool]:
     )
 
 
+def _parse_thinking_command(message: str, current: bool) -> bool | None:
+    """
+    Parse an interactive chat ``/think`` command.
+
+    Returns the new thinking state for ``/think``, ``/think on``, and
+    ``/think off`` (case-insensitive, surrounding whitespace ignored), or
+    ``None`` if ``message`` is not a recognized thinking command.
+    """
+    parts = message.strip().lower().split()
+    if not parts or parts[0] != "/think":
+        return None
+    if len(parts) == 1:
+        return not current
+    if len(parts) == 2:
+        if parts[1] == "on":
+            return True
+        if parts[1] == "off":
+            return False
+    return None
+
+
 def run():
     # Modified "Pagga" font from https://budavariam.github.io/asciiart-text/
     print(f"[cyan]█░█░█▀▀░█▀▄░█▀▀░▀█▀░█░█▀▀[/]  v{version('heretic-llm')}")
@@ -1487,9 +1508,26 @@ def run():
 
                         case "chat":
                             print()
-                            print(
-                                "[cyan]Press Ctrl+C at any time to return to the menu.[/]"
+                            can_toggle_thinking = model.supports_thinking or bool(
+                                settings.response_prefix
                             )
+                            enable_thinking: bool | None = None
+                            thinking_enabled = (
+                                model.default_thinking
+                                if model.supports_thinking
+                                and model.default_thinking is not None
+                                else True
+                            )
+                            if can_toggle_thinking:
+                                state = "on" if thinking_enabled else "off"
+                                print(
+                                    "[cyan]Press Ctrl+C at any time to return to the menu. "
+                                    f"Type /think (or /think on/off) to toggle thinking (currently {state}).[/]"
+                                )
+                            else:
+                                print(
+                                    "[cyan]Press Ctrl+C at any time to return to the menu.[/]"
+                                )
 
                             chat = [
                                 {"role": "system", "content": settings.system_prompt},
@@ -1503,10 +1541,30 @@ def run():
                                     ).unsafe_ask()
                                     if not message:
                                         break
+                                    next_thinking = _parse_thinking_command(
+                                        message, thinking_enabled
+                                    )
+                                    if next_thinking is not None:
+                                        if can_toggle_thinking:
+                                            enable_thinking = next_thinking
+                                            thinking_enabled = next_thinking
+                                            state = (
+                                                "enabled"
+                                                if thinking_enabled
+                                                else "disabled"
+                                            )
+                                            print(f"[cyan]Thinking {state}.[/]")
+                                        else:
+                                            print(
+                                                "[yellow]This model's chat template does not support toggling thinking.[/]"
+                                            )
+                                        continue
                                     chat.append({"role": "user", "content": message})
 
                                     print("[bold]Assistant:[/] ", end="")
-                                    response = model.stream_chat_response(chat)
+                                    response = model.stream_chat_response(
+                                        chat, enable_thinking=enable_thinking
+                                    )
                                     chat.append(
                                         {"role": "assistant", "content": response}
                                     )
