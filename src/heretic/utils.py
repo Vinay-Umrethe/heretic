@@ -9,8 +9,10 @@ import os
 import platform
 import tempfile
 import traceback
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -22,6 +24,8 @@ from datasets import DatasetDict, ReadInstruction, load_dataset, load_from_disk
 from datasets.config import DATASET_STATE_JSON_FILENAME
 from datasets.download.download_manager import DownloadMode
 from datasets.utils.info_utils import VerificationMode
+from huggingface_hub import ModelCard
+from huggingface_hub.errors import EntryNotFoundError
 from huggingface_hub.utils import validate_repo_id
 from optuna import Trial
 from optuna.study import StudyDirection
@@ -288,19 +292,73 @@ def format_dataset_specification(specification: DatasetSpecification) -> str:
         )
 
 
-def is_dataset_specification_reproducible(specification: DatasetSpecification) -> bool:
+# Cache the lookup results so the same datasets are not checked again.
+# Use `_is_public_dataset.cache_clear()` in tests when mocking.
+@cache
+def _is_public_dataset(dataset_id: str) -> bool:
+    """Checks whether a dataset ID refers to a publicly available Hugging Face dataset."""
+
+    if not is_hf_path(dataset_id):
+        return False
+
+    try:
+        return not huggingface_hub.dataset_info(dataset_id).private
+    except Exception:
+        # If the dataset cannot be inspected, do not claim it is publicly available.
+        return False
+
+
+def iter_single_datasets(
+    specification: DatasetSpecification,
+) -> Iterator[SingleDatasetSpecification]:
+    """
+    Flattens a dataset specification into individual dataset entries.
+
+    Args:
+        specification: A single dataset specification or a collection of them.
+
+    Yields:
+        Each `SingleDatasetSpecification` in order.
+    """
     if isinstance(specification, SingleDatasetSpecification):
-        return is_hf_path(specification.dataset) and specification.commit is not None
+        yield specification
     else:
-        return all(
-            is_hf_path(single_specification.dataset)
-            and single_specification.commit is not None
-            for single_specification in specification
-        )
+        yield from specification
+
+
+def is_dataset_specification_reproducible(specification: DatasetSpecification) -> bool:
+    """
+    Checks whether all datasets in the specification have a valid Hugging Face
+    repository ID, are publicly accessible, and are pinned to a commit.
+    """
+    return all(
+        is_hf_path(single_dataset.dataset)
+        and _is_public_dataset(single_dataset.dataset)
+        and single_dataset.commit is not None
+        for single_dataset in iter_single_datasets(specification)
+    )
 
 
 def batchify(items: list[T], batch_size: int) -> list[list[T]]:
     return [items[i : i + batch_size] for i in range(0, len(items), batch_size)]
+
+
+def load_base_model_card(settings: Settings) -> ModelCard | None:
+    """Load the card from the same revision as the base weights."""
+    filename = huggingface_hub.constants.REPOCARD_NAME
+    if not is_hf_path(settings.model):
+        path = Path(settings.model) / filename
+        return ModelCard.load(path) if path.is_file() else None
+
+    # ModelCard.load(repo_id) always reads the default branch. The selected
+    # commit may even predate the first README in the repository.
+    try:
+        card_path = huggingface_hub.hf_hub_download(
+            settings.model, filename, revision=settings.model_commit
+        )
+    except EntryNotFoundError:
+        return None
+    return ModelCard.load(card_path)
 
 
 def get_readme_intro(
@@ -682,16 +740,9 @@ def generate_sha256sums(hashes: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-# TODO: Replace this with hashlib.file_digest when we drop support for Python 3.10.
 def get_file_sha256(file_path: str | Path) -> str:
-    hash = hashlib.sha256()
-
     with open(file_path, "rb") as file:
-        # Read the file in 64 kB blocks.
-        for block in iter(lambda: file.read(65536), b""):
-            hash.update(block)
-
-    return hash.hexdigest()
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def create_reproduce_folder(
@@ -708,13 +759,8 @@ def create_reproduce_folder(
 
     checkpoint_filename = Path(checkpoint_path).name
 
-    # Fetch commit hash for the base model.
-    settings.model_commit = huggingface_hub.model_info(settings.model).sha
-
     # Strip microseconds and timezone for a clean format.
-    timestamp = (
-        datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None).isoformat()
-    )
+    timestamp = datetime.now(UTC).replace(microsecond=0, tzinfo=None).isoformat()
 
     (reproduce_dir / "requirements.txt").write_text(
         generate_requirements_txt(),

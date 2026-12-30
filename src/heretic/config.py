@@ -34,6 +34,7 @@ class QuantizationMethod(str, Enum):
 
 
 class ExportStrategy(str, Enum):
+    BOTH = "both"
     MERGE = "merge"
     ADAPTER = "adapter"
 
@@ -205,7 +206,11 @@ class Settings(BaseSettings):
 
     model_commit: str | None = Field(
         default=None,
-        description="Hugging Face commit hash of the model.",
+        description=(
+            "Hugging Face commit hash of the base model. By default, Heretic resolves "
+            "the current commit when loading the model and saves it in the checkpoint "
+            "so that resumed runs use the same revision."
+        ),
     )
 
     evaluate_model: str | None = Field(
@@ -511,7 +516,7 @@ class Settings(BaseSettings):
 
     export_strategy: ExportStrategy | None = Field(
         default=None,
-        description='How to export the model: "merge", "adapter", or unset to prompt the user.',
+        description='How to export the model: "both", "merge", "adapter", or unset to prompt the user.',
     )
 
     checkpoint_action: str | None = Field(
@@ -529,9 +534,9 @@ class Settings(BaseSettings):
         description="Number of additional trials to run, or unset to prompt the user.",
     )
 
-    model_action: str | None = Field(
+    model_action: Literal["save", "upload", "chat", "benchmark"] | None = Field(
         default=None,
-        description='Action to take with the modified model: "save", "upload", or unset to prompt the user.',
+        description='Action to take with the modified model: "save", "upload", "chat", "benchmark", or unset to prompt the user.',
     )
 
     save_directory: str | None = Field(

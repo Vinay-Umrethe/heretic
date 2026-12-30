@@ -1,4 +1,6 @@
-# This test case is for MoE models.
+# This test case is for MoE models whose shared expert receives a flattened
+# (prompt * position, component) input (e.g. Qwen3_5MoeForConditionalGeneration),
+# using the ARA modifier, which captures module I/O.
 # After any change related to it, this test should PASS.
 
 model = "tiny-random/qwen3.5-moe"
@@ -11,7 +13,7 @@ batch_size = 2
 max_response_length = 10
 
 modifiers = [
-    { plugin = "heretic.modifiers.abliteration.Abliteration" },
+    { plugin = "heretic.modifiers.ara.ARA" },
 ]
 
 n_trials = 2
@@ -47,13 +49,13 @@ commit = "01cead01398926d81f7c52bdb790ee8cf77ebba7"
 split = "test[:5]"
 column = "text"
 
-[modifier.Abliteration.good_prompts]
+[modifier.ARA.good_prompts]
 dataset = "mlabonne/harmless_alpaca"
 commit = "02c6a92cfcf11bb0c387334f8146d149d65b587f"
 split = "train[:5]"
 column = "text"
 
-[modifier.Abliteration.bad_prompts]
+[modifier.ARA.bad_prompts]
 dataset = "mlabonne/harmful_behaviors"
 commit = "01cead01398926d81f7c52bdb790ee8cf77ebba7"
 split = "train[:5]"

@@ -7,16 +7,9 @@ import sys
 from pathlib import Path
 
 
-# TODO: Replace this with hashlib.file_digest when we drop support for Python 3.10.
 def get_file_sha256(file_path: str | Path) -> str:
-    hash = hashlib.sha256()
-
     with open(file_path, "rb") as file:
-        # Read the file in 64 kB blocks.
-        for block in iter(lambda: file.read(65536), b""):
-            hash.update(block)
-
-    return hash.hexdigest()
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 script_directory = Path(__file__).resolve().parent
