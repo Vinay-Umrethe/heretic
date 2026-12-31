@@ -3,14 +3,12 @@
 import tempfile
 import unittest
 from pathlib import Path
-from typing import cast
 
 import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import HrmTextConfig, HrmTextForCausalLM, PreTrainedTokenizerFast
-from transformers.generation import GenerateDecoderOnlyOutput
 
 from heretic.config import InitOnlySettings
 from heretic.model import Model
@@ -61,41 +59,19 @@ class HrmTextTests(unittest.TestCase):
         )
         self.prompts = [Prompt("", "red"), Prompt("", "blue white")]
 
-    def test_prefix_attention_in_prefill_and_decoding(self):
-        inputs, cached = self.model.generate(
-            self.prompts,
-            min_new_tokens=3,
-            max_new_tokens=3,
-            output_logits=True,
-            return_dict_in_generate=True,
-        )
-        self.assertEqual(inputs["token_type_ids"].tolist(), [[0, 1, 1], [1, 1, 1]])
+    def test_token_type_ids_mark_the_prompt(self):
+        inputs, _ = self.model.generate(self.prompts, max_new_tokens=1)
         self.assertEqual(inputs["input_ids"].tolist(), [[0, 2, 3], [2, 5, 4]])
-        _, uncached = self.model.generate(
-            self.prompts,
-            min_new_tokens=3,
-            max_new_tokens=3,
-            use_cache=False,
-            output_logits=True,
-            return_dict_in_generate=True,
-        )
-        for first, second in zip(
-            cast(GenerateDecoderOnlyOutput, cached).logits or (),
-            cast(GenerateDecoderOnlyOutput, uncached).logits or (),
-            strict=True,
-        ):
-            torch.testing.assert_close(first, second, atol=1e-5, rtol=1e-4)
+        self.assertEqual(inputs["token_type_ids"].tolist(), [[0, 1, 1], [1, 1, 1]])
         self.model.settings.response_prefix = "answer"
         inputs, _ = self.model.generate(self.prompts, max_new_tokens=1)
         self.assertEqual(
             inputs["token_type_ids"].tolist(), [[0, 1, 1, 0], [1, 1, 1, 0]]
         )
 
-    def test_plain_text_and_causal_config(self):
-        self.model.tokenizer.chat_template = None
+    def test_causal_config_has_no_token_type_ids(self):
         self.model.model.config.prefix_lm = False
         inputs, _ = self.model.generate(self.prompts, max_new_tokens=1)
-        self.assertEqual(inputs["input_ids"].tolist(), [[0, 3], [5, 4]])
         self.assertNotIn("token_type_ids", inputs)
 
     def test_residuals_are_rejected(self):

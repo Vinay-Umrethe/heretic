@@ -57,7 +57,7 @@ import warnings
 from importlib.metadata import version
 from os.path import commonprefix
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import huggingface_hub
 import IPython
@@ -549,7 +549,16 @@ def run():
             )
         dummy_messages.append({"role": "user", "content": "This is a dummy prompt."})
 
-        dummy_prompt = model.render_chats([dummy_messages])[0]
+        # This cast is valid because str is the return type
+        # for a single chat operation with tokenize=False.
+        dummy_prompt = cast(
+            str,
+            model.tokenizer.apply_chat_template(
+                dummy_messages,
+                add_generation_prompt=True,
+                tokenize=False,
+            ),
+        )
 
         cot_skip_applied = False
 
