@@ -1,11 +1,12 @@
 [project]
-name = "heretic-llm"
-version = "2.2.0.dev0"
+name = "heretic-ai"
+version = "2.2.0"
 description = "Training-free language model modification"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 authors = [
-    { name = "Philipp Emanuel Weidmann", email = "pew@worldwidemann.com" }
+    { name = "Philipp Emanuel Weidmann", email = "pew@worldwidemann.com" },
+    { name = "Vinay Umrethe", email = "vinay@umrethe.com" }
 ]
 requires-python = ">=3.11"
 keywords = ["llm", "transformer", "abliteration"]
