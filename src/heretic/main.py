@@ -68,7 +68,7 @@ import questionary
 import rich.traceback
 import torch
 import transformers
-from huggingface_hub import HfApi, ModelCard, ModelCardData
+from huggingface_hub import HfApi, ModelCardData
 from lm_eval.models.huggingface import HFLM
 from optuna import Trial, TrialPruned
 from optuna.exceptions import ExperimentalWarning
@@ -88,7 +88,7 @@ from .config import (
     QuantizationMethod,
 )
 from .evaluator import Evaluator
-from .model import Model, get_model_class
+from .model import Model
 from .modifier import load_and_init_modifiers
 from .plugin import Context, is_builtin_plugin
 from .reproduce import (
@@ -107,6 +107,7 @@ from .utils import (
     is_dataset_specification_reproducible,
     is_hf_path,
     iter_single_datasets,
+    load_base_model_card,
     load_prompts,
     print,
     print_memory_usage,
@@ -145,7 +146,7 @@ def obtain_export_strategy(
             # These are expected and harmless since we're only inspecting model structure, not running inference.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                meta_model = get_model_class(settings.model).from_pretrained(
+                meta_model = model.base_model_class.from_pretrained(
                     settings.model,
                     device_map="meta",
                     torch_dtype=torch.bfloat16,
@@ -276,7 +277,7 @@ def run():
         print(
             "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
-        return
+        raise SystemExit(2) from None
 
     if settings.collect_reproducibles is not None:
         collect_reproducibles(settings.collect_reproducibles)
@@ -296,7 +297,7 @@ def run():
                 "Older files were produced before the introduction of the plugin system and are not supported. "
                 "Please install Heretic 1.4 to use these files."
             )
-            return
+            raise SystemExit(1)
 
         if not check_environment(settings, reproduction_information):
             return
@@ -684,7 +685,7 @@ def run():
             'must set [bold]optimization[/] to "maximize" or "minimize". '
             "See [bold]config.default.toml[/] for details."
         )
-        return
+        raise SystemExit(2)
 
     print()
     print("Loading and initializing modifiers...")
@@ -1106,6 +1107,10 @@ def run():
                                 strategy
                             )
 
+                            # If the path is a file, Transformers only logs an error
+                            # and doesn't save anything, so we make sure that it fails.
+                            os.makedirs(save_directory, exist_ok=True)
+
                             # Export the adapter before the merged model.
                             # After merging the LoRA weights into the base
                             # model, the separate LoRA weights are deleted
@@ -1239,6 +1244,7 @@ def run():
                             ]
                             is_reproducible = (
                                 is_hf_path(settings.model)
+                                and model.revision_pinned
                                 and all(
                                     is_dataset_specification_reproducible(specification)
                                     for specification in dataset_specifications
@@ -1336,21 +1342,11 @@ def run():
                                     # require reselecting a trial again.
                                     reset_trial_model()
 
-                            if is_hf_path(settings.model):
-                                card = ModelCard.load(settings.model)
-                            else:
-                                card_path = (
-                                    Path(settings.model)
-                                    / huggingface_hub.constants.REPOCARD_NAME
-                                )
-                                if card_path.exists():
-                                    card = ModelCard.load(card_path)
-                                else:
-                                    card = None
-
+                            card = load_base_model_card(settings)
                             if card is not None:
                                 if card.data is None:
                                     card.data = ModelCardData()
+                                assert isinstance(card.data, ModelCardData)
                                 if card.data.tags is None:
                                     card.data.tags = []
                                 if "heretic" not in card.data.tags:
@@ -1633,6 +1629,15 @@ def run():
                         print(f"[red]Error:\n{formatted}[/]")
                     else:
                         print(f"[red]Error: {formatted}[/]")
+
+                    # With a predefined trial and action, the program ends here without
+                    # asking what to do next, so it must report the failure itself.
+                    if (
+                        # When reproducing, there is only one trial.
+                        (settings.trial_index is not None or reproduction_mode)
+                        and settings.model_action is not None
+                    ):
+                        raise SystemExit(1)
 
 
 def main():

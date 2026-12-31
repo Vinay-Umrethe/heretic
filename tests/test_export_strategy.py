@@ -11,6 +11,7 @@ from typing import Any, cast
 from unittest.mock import patch
 
 from pydantic import ValidationError
+from transformers import AutoModelForCausalLM
 
 from heretic.config import ExportStrategy, Settings
 from heretic.main import obtain_export_strategy
@@ -45,9 +46,9 @@ def make_settings(**values: Any) -> Settings:
 # situation. When the base model is loaded with bnb_4bit quantization
 # and no export strategy was configured, then before asking the user
 # to choose, it estimates the RAM requirement by building an empty
-# skeleton of the base model. For that, it needs two values from
-# the loaded model, i.e. which models are trusted and which
-# revision keyword arguments to use. In every other situation,
+# skeleton of the base model. For that, it needs the base model
+# class, the trusted model IDs and the revision keyword arguments
+# from the loaded model. In every other situation,
 # it simply returns the strategy and it never reads the model at all.
 #
 # Tests use default quantization or an already configured strategy,
@@ -56,14 +57,21 @@ def make_settings(**values: Any) -> Settings:
 UNUSED_MODEL = cast(Model, None)
 
 # QUANTIZED_MODEL is used only by the test covering the bnb_4bit
-# situation described above. This object carries the two values that
+# situation described above. This object carries the values that
 # obtain_export_strategy function reads before trying to build the
 # empty skeleton. In that test, the build is patched to raise an exception.
 #
 # The function catches that exception and prints general RAM guidance
-# instead of a precise estimate, and the test checks only that the
-# quantization warning was printed and the chosen strategy is returned.
-QUANTIZED_MODEL = cast(Model, SimpleNamespace(trusted_models=set(), revision_kwargs={}))
+# instead of a precise estimate. The test checks the revision used
+# for the estimate, the quantization warning and the chosen strategy.
+QUANTIZED_MODEL = cast(
+    Model,
+    SimpleNamespace(
+        base_model_class=AutoModelForCausalLM,
+        trusted_models=set(),
+        revision_kwargs={"revision": "a" * 40},
+    ),
+)
 
 
 class ExportStrategySettingsTests(unittest.TestCase):
@@ -147,7 +155,11 @@ class ObtainExportStrategyTests(unittest.TestCase):
 
     def test_unset_strategy_in_quantized_mode_warns_and_asks(self) -> None:
         with (
-            patch("heretic.main.get_model_class", side_effect=RuntimeError),
+            patch.object(
+                QUANTIZED_MODEL.base_model_class,
+                "from_pretrained",
+                side_effect=RuntimeError,
+            ) as load,
             patch("heretic.main.print") as output,
             patch(
                 "heretic.main.ask_if_unset",
@@ -160,6 +172,11 @@ class ObtainExportStrategyTests(unittest.TestCase):
                 make_settings(quantization="bnb_4bit"), model=QUANTIZED_MODEL
             )
 
+        load.assert_called_once()
+        self.assertEqual(
+            load.call_args.kwargs["revision"],
+            QUANTIZED_MODEL.revision_kwargs["revision"],
+        )
         self.assertIs(result, ExportStrategy.BOTH)
         printed = " ".join(str(call.args) for call in output.call_args_list)
         self.assertIn(
