@@ -213,6 +213,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    trust_remote_code: bool | None = Field(
+        default=None,
+        description=(
+            "Whether to allow executing custom Python code from the model repository. "
+            "When unset, Transformers prompts interactively if a model requires remote "
+            "code. Set to false to disallow remote code everywhere, or true to allow "
+            "it without prompting."
+        ),
+        exclude=True,
+    )
+
     evaluate_model: str | None = Field(
         default=None,
         description=(
