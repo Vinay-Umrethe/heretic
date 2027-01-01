@@ -47,6 +47,22 @@ def get_model_class(
         return AutoModelForCausalLM
 
 
+def _uses_remote_code(obj: Any) -> bool:
+    """
+    Return True when a loaded Transformers object (or its config) comes from
+    a repository's dynamic module (`transformers_modules.*`).
+    """
+    for candidate in (obj, getattr(obj, "config", None)):
+        if candidate is None:
+            continue
+        module = getattr(type(candidate), "__module__", "")
+        if module == "transformers_modules" or module.startswith(
+            "transformers_modules."
+        ):
+            return True
+    return False
+
+
 def check_model_resident(model: PreTrainedModel | PeftModel) -> None:
     """
     Ensure that all of the model's weights are resident in memory.
@@ -174,11 +190,14 @@ class Model:
 
         # PreTrainedTokenizerBase is the "base class for all tokenizer backends"
         # according to the documentation.
+        loader_kwargs: dict[str, Any] = dict(self.revision_kwargs)
+        if settings.trust_remote_code is not None:
+            loader_kwargs["trust_remote_code"] = settings.trust_remote_code
         self.tokenizer = cast(
             PreTrainedTokenizerBase,
             AutoTokenizer.from_pretrained(
                 settings.model,
-                **self.revision_kwargs,
+                **loader_kwargs,
             ),
         )
 
@@ -187,7 +206,7 @@ class Model:
         if self.base_model_class == AutoModelForImageTextToText:
             self.processor = AutoProcessor.from_pretrained(
                 settings.model,
-                **self.revision_kwargs,
+                **loader_kwargs,
             )
 
         # Fallback for tokenizers that don't declare a special pad token.
@@ -211,7 +230,8 @@ class Model:
             else None
         )
 
-        self.trusted_models = set()
+        self.trusted_models: set[str] = set()
+        self.loaded_models: set[str] = set()
 
         for dtype in settings.dtypes:
             print(f"* Trying dtype [bold]{dtype}[/]...")
@@ -230,19 +250,18 @@ class Model:
                     dtype=dtype,
                     device_map=settings.device_map,
                     max_memory=self.max_memory,
-                    trust_remote_code=True
-                    if settings.model in self.trusted_models
-                    else None,
+                    trust_remote_code=self._trust_remote_code_for_load(),
                     **self.revision_kwargs,
                     **extra_kwargs,
                 )
 
                 self.dtype = self.model.dtype
 
-                # If we reach this point and the model requires trust_remote_code,
-                # the user must have agreed when prompted to execute remote code,
-                # because from_pretrained raises an exception otherwise.
-                self.trusted_models.add(settings.model)
+                # Only mark the model as trusted for reloads when remote code was
+                # explicitly enabled or actually loaded on the initial load. A built-in
+                # architecture with trust_remote_code=None loads without prompting even
+                # when a repository also carries custom code, so reloads must stay False.
+                self._record_loaded_model(settings.model, self.model)
 
                 # A test run can reveal dtype-related problems such as the infamous
                 # "RuntimeError: probability tensor contains either `inf`, `nan` or element < 0"
@@ -294,6 +313,31 @@ class Model:
         print("* Modifiable components:")
         for component, count in all_components.items():
             print(f"  * [bold]{component}[/]: [bold]{count}[/] modules total")
+
+    def _trust_remote_code_for_load(self) -> bool | None:
+        if self.settings.trust_remote_code is False:
+            return False
+        if (
+            self.settings.trust_remote_code is True
+            or self.settings.model in self.trusted_models
+        ):
+            return True
+        return None
+
+    def _trust_remote_code_for_reload(self) -> bool:
+        if self.settings.trust_remote_code is False:
+            return False
+        return (
+            self.settings.trust_remote_code is True
+            or self.settings.model in self.trusted_models
+        )
+
+    def _record_loaded_model(self, model_id: str, loaded_model: Any) -> None:
+        self.loaded_models.add(model_id)
+        if self.settings.trust_remote_code is not False and (
+            self.settings.trust_remote_code is True or _uses_remote_code(loaded_model)
+        ):
+            self.trusted_models.add(model_id)
 
     def apply_lora(self, lora_rank: int):
         # Guard against calling this method at the wrong time.
@@ -401,9 +445,7 @@ class Model:
                 self.settings.model,
                 torch_dtype=self.model.dtype,
                 device_map="cpu",
-                trust_remote_code=True
-                if self.settings.model in self.trusted_models
-                else None,
+                trust_remote_code=self._trust_remote_code_for_reload(),
                 **self.revision_kwargs,
             )
 
@@ -475,16 +517,20 @@ class Model:
         else:
             model_class = get_model_class(self.settings.model)
 
+        trust_remote_code = (
+            self._trust_remote_code_for_reload()
+            if self.settings.model in self.loaded_models
+            else self._trust_remote_code_for_load()
+        )
         self.model = model_class.from_pretrained(
             self.settings.model,
             dtype=self.dtype,
             device_map=self.settings.device_map,
             max_memory=self.max_memory,
-            trust_remote_code=True
-            if self.settings.model in self.trusted_models
-            else None,
+            trust_remote_code=trust_remote_code,
             **extra_kwargs,
         )
+        self._record_loaded_model(self.settings.model, self.model)
 
         check_model_resident(self.model)
 

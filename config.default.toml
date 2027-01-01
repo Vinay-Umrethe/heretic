@@ -24,6 +24,12 @@ quantization = "none"
 # Device map to pass to Accelerate when loading the model.
 device_map = "auto"
 
+# Whether to allow executing custom Python code from the model repository.
+# When absent, Transformers prompts interactively if a model requires remote
+# code. Set to false to disallow remote code everywhere, or true to allow it
+# without prompting.
+# trust_remote_code = false
+
 # Maximum memory to allocate per device.
 # max_memory = { "0" = "20GB", "cpu" = "64GB" }
 

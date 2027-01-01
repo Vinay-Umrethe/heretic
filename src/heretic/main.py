@@ -146,13 +146,19 @@ def obtain_export_strategy(
             # These are expected and harmless since we're only inspecting model structure, not running inference.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                trust_remote_code = (
+                    False
+                    if settings.trust_remote_code is False
+                    else (
+                        settings.trust_remote_code is True
+                        or settings.model in model.trusted_models
+                    )
+                )
                 meta_model = model.base_model_class.from_pretrained(
                     settings.model,
                     device_map="meta",
                     torch_dtype=torch.bfloat16,
-                    trust_remote_code=True
-                    if settings.model in model.trusted_models
-                    else None,
+                    trust_remote_code=trust_remote_code,
                     **model.revision_kwargs,
                 )
                 footprint_bytes = meta_model.get_memory_footprint()
