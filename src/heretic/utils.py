@@ -404,7 +404,7 @@ def get_readme_intro(
 
     return f"""# This is a {settings.modified_model_type} version of {
         model_link
-    }, made using [Heretic](https://heretic-project.org) v{version("heretic-llm")}
+    }, made using [Heretic](https://heretic-project.org) v{version("heretic-ai")}
 {reproducibility_instructions}
 ## {modifier.modifier_name} parameters
 
@@ -693,8 +693,25 @@ def generate_reproduce_json(
     version_info = get_heretic_version_info()
 
     data = {
-        # Version 4: plugin-based schema with generic parameters and scores.
-        "version": "4",
+        # Version history:
+        # Version 1 introduced the version field along with timestamp, environment,
+        # settings, abliteration parameters, metrics, and file hashes.
+        # Version 2 did *not* change the schema and added automatic reproduction
+        # along with a determinism fix. Hash verification was enabled for version 2
+        # while version 1 files were exempt from it.
+        # Version 3 replaced the fixed "metrics" with generic "scores", since the
+        # generic plugin system was implemented (for scorer plugins).
+        # Version 4 replaced the fixed abliteration parameters with the serialized
+        # parameters of the *active* modifier plugin (for modifier plugins).
+        # Version 5 did *not* change the schema and tightened reproducibility
+        # to save adapter_config.json deterministically, added the "both" export
+        # strategy, and pinned base model commit correctly.
+        #
+        # !!!IMPORTANT!!!
+        # The version does not reflect schema changes only. It also increases when
+        # internal behavior was not properly deterministic and broke reproducibility
+        # for particular cases, so fixing those cases requires a new version.
+        "version": "5",
         "timestamp": timestamp,
         "system": None,  # Defined here to preserve insertion order.
         "environment": {

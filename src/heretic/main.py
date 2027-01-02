@@ -231,7 +231,7 @@ def _decide_what_to_export(strategy: ExportStrategy) -> tuple[bool, bool]:
 
 def run():
     # Modified "Pagga" font from https://budavariam.github.io/asciiart-text/
-    print(f"[cyan]█░█░█▀▀░█▀▄░█▀▀░▀█▀░█░█▀▀[/]  v{version('heretic-llm')}")
+    print(f"[cyan]█░█░█▀▀░█▀▄░█▀▀░▀█▀░█░█▀▀[/]  v{version('heretic-ai')}")
     print(
         "[cyan]█▀█░█▀▀░█▀▄░█▀▀░░█░░█░█░░[/]  [blue underline]https://heretic-project.org[/]"
     )
@@ -290,10 +290,10 @@ def run():
         # FIXME: "Reproduction"/"reproducibility" name inconsistency!
         reproduction_information = load_reproduction_information(settings.reproduce)
 
-        if reproduction_information["version"] != "4":
+        if reproduction_information["version"] != "5":
             print(
                 f"[red]Unsupported file format version: [bold]{reproduction_information['version']}[/].[/] "
-                "This version of Heretic reads version 4 (plugin-based) reproduce.json files. "
+                "This version of Heretic reads version 5 (plugin-based) reproduce.json files. "
                 "Older files were produced before the introduction of the plugin system and are not supported. "
                 "Please install Heretic 1.4 to use these files."
             )

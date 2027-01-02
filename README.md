@@ -1,5 +1,3 @@
-# THIS REPOSITORY IS MAINTAINED BY THE NEW OFFICIAL HERETIC COMMUNITY. See https://github.com/Vinay-Umrethe/heretic/issues/1 for more information.
-
 <div align="center">
 
 <img width="128" alt="Heretic logo" src="https://github.com/user-attachments/assets/df5f2840-2f92-4991-aa57-252747d7182e" />
@@ -53,8 +51,8 @@ and many, many other things.
 
 In fact, you can go from zero to removing censorship from your first model
 [in a matter of seconds](#usage). Heretic supports most dense models, including
-many multimodal models, several different MoE architectures, and many modern
-hybrid models.
+many multimodal models, several different MoE architectures, looped transformers
+and many modern hybrid models.
 
 The community has created and published
 [thousands](https://huggingface.co/models?other=heretic)
@@ -79,7 +77,7 @@ Prepare a Python 3.11+ environment with PyTorch 2.6+ installed as appropriate
 for your hardware. Then run:
 
 ```sh
-pip install -U heretic-llm
+pip install -U heretic-ai
 heretic Qwen/Qwen3-4B-Instruct-2507
 ```
 
@@ -230,13 +228,16 @@ exists on Hugging Face.
 Unlike lots of AI-related software today (and indeed lots of software in general),
 Heretic is **not** "vibe-coded".
 
+> **From Philipp Emanuel Weidmann:**
+
 All of [my](https://github.com/p-e-w) commits to this project until November 2026
 were written 100% by hand, the way I have been doing programming for decades.
 I have been using LLM assistance *very* sparingly since. While many Heretic contributors
 use coding agents, I carefully review every single line of code that I merge.
 There's no "LGTM" here!
 
-Don't believe me? Check out [this pull request](https://github.com/p-e-w/heretic/pull/53),
+**Don't believe me?**
+Check out [this pull request](https://github.com/p-e-w/heretic/pull/53),
 which accumulated **almost 350 human-written comments** over more than 7 months
 as we discussed the implementation.
 And [here is another PR](https://github.com/p-e-w/heretic/pull/191) with
@@ -247,6 +248,20 @@ but I am proud of the code I write and so far can't quite bring myself to let a 
 write it for me in a project I care so much about. As a result, Heretic has a lean,
 relatively simple codebase that in my opinion, and in that of some others,
 is a pleasure to work on.
+
+> **From Vinay Umrethe:**
+
+Since late November 2026, the Heretic repository has been maintained
+by [me](https://github.com/Vinay-Umrethe), upholding those same human-reviewed
+quality standards, and everything that I have learned while working with Philipp.
+I have worked on the Heretic project for over a year since its early releases
+(from [v1.1.0](https://github.com/p-e-w/heretic/releases/tag/v1.1.0) till the
+final release of [v2.1.0](https://github.com/p-e-w/heretic/releases/tag/v2.1.0)).
+
+On the same day Philipp posted his prior departure notice in July 2026, he invited me as the sole
+collaborator on the repository with **write** access. Following incidents in late November 2026,
+several people from the community asked me to maintain this repository as the continuation.
+See [Issue #1](https://github.com/Vinay-Umrethe/heretic/issues/1) for more information.
 
 If you like that, join us! Hop on the Discord and tell us about your ideas for
 improvements, or directly file an issue or open a PR.
@@ -283,9 +298,11 @@ The development of Heretic was informed by:
 
 ## Citation
 
-If you use Heretic for your research, please cite it using the following BibTeX entry:
+If you use Heretic for your research, please cite it using the following BibTeX entries:
 
 ```bibtex
+% The original Heretic repository (2025-2026).
+% Last version: v2.1.0.
 @misc{heretic,
   author = {Weidmann, Philipp Emanuel},
   title = {Heretic: Training-free language model modification},
@@ -294,12 +311,25 @@ If you use Heretic for your research, please cite it using the following BibTeX 
   journal = {GitHub repository},
   howpublished = {\url{https://github.com/p-e-w/heretic}}
 }
+
+% The continuation and subsequent releases maintained
+% by the previous co-maintainer (2026-present).
+% From version: v2.2.0.
+@misc{heretic2027,
+  author = {Weidmann, Philipp Emanuel and Umrethe, Vinay},
+  title = {Heretic: Training-free language model modification},
+  year = {2027},
+  publisher = {GitHub},
+  journal = {GitHub repository},
+  howpublished = {\url{https://github.com/Vinay-Umrethe/heretic}}
+}
 ```
 
 
 ## License
 
 Copyright &copy; 2025-2026  Philipp Emanuel Weidmann (<pew@worldwidemann.com>) + contributors
+Copyright &copy; 2026-2027  Vinay Umrethe (<vinay@umrethe.com>) + contributors
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as published by
