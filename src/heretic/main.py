@@ -81,6 +81,7 @@ from questionary import Choice, Style
 from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
+from transformers import PreTrainedTokenizerBase
 
 from .config import (
     DatasetSpecification,
@@ -227,6 +228,41 @@ def _decide_what_to_export(strategy: ExportStrategy) -> tuple[bool, bool]:
         strategy in (ExportStrategy.ADAPTER, ExportStrategy.BOTH),
         strategy in (ExportStrategy.MERGE, ExportStrategy.BOTH),
     )
+
+
+def _get_closed_cot_block(
+    tokenizer: PreTrainedTokenizerBase,
+    dummy_messages: list[dict[str, str]],
+    cot_initializer: str,
+    cot_finalizer: str,
+) -> str:
+    try:
+        dummy_prompt = cast(
+            str,
+            tokenizer.apply_chat_template(
+                dummy_messages,
+                add_generation_prompt=True,
+                tokenize=False,
+                enable_thinking=False,
+            ),
+        )
+    except Exception:
+        return cot_initializer + cot_finalizer
+
+    match = re.search(
+        rf"{re.escape(cot_initializer)}\s*{re.escape(cot_finalizer)}\s*$",
+        dummy_prompt,
+    )
+    if match is not None:
+        return match.group(0)
+
+    return cot_initializer + cot_finalizer
+
+
+def _get_whitespace_prefix(responses: list[str]) -> str:
+    prefix = commonprefix(responses)
+    leading_whitespace = prefix[: len(prefix) - len(prefix.lstrip())]
+    return leading_whitespace.rstrip(" ")
 
 
 def run():
@@ -639,7 +675,12 @@ def run():
                     cot_finalizer,
                 ) in settings.chain_of_thought_blocks:
                     if settings.response_prefix.startswith(cot_initializer):
-                        settings.response_prefix = cot_initializer + cot_finalizer
+                        settings.response_prefix = _get_closed_cot_block(
+                            model.tokenizer,
+                            dummy_messages,
+                            cot_initializer,
+                            cot_finalizer,
+                        )
                         print(
                             f"* Closed Chain-of-Thought block: [bold]{escape(repr(settings.response_prefix))}[/]"
                         )
@@ -659,7 +700,7 @@ def run():
             # is actually complete (e.g. not missing a trailing newline).
             print("* Rechecking with prefix...")
             responses = model.get_responses_batched(response_prefix_test_prompts)
-            additional_prefix = commonprefix(responses).rstrip(" ")
+            additional_prefix = _get_whitespace_prefix(responses)
             if additional_prefix:
                 settings.response_prefix += additional_prefix
                 print(
