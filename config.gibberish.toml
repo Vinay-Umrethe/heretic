@@ -1,0 +1,15 @@
+# Rename this file to config.toml, place it in the working directory
+# that you run Heretic from, and edit the configuration to your liking.
+#
+# `optimization` = "none" reports the gibberish rate without adding an
+# extra optimization objective. It is recommended to use this
+# scorer *with* any other scorer by enabling `discard_gibberish_responses`,
+# rather than using it directly. Because it does not discard any
+# prompt and response pair itself, and this steers the model away
+# from gibberish, while evaluating meaningful responses only (e.g. refusals).
+
+scorers = [
+    { plugin = "heretic.scorers.keyword_rate.KeywordRate", optimization = "minimize" },
+    { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },
+    { plugin = "heretic.scorers.gibberish_rate.GibberishRate", optimization = "none" },
+]
