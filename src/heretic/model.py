@@ -19,6 +19,7 @@ from transformers import (
     AutoTokenizer,
     BatchEncoding,
     BitsAndBytesConfig,
+    HrmTextForCausalLM,
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerBase,
@@ -499,6 +500,11 @@ class Model:
         if isinstance(model, PeftModel):
             model = model.base_model.model
 
+        # HRM-Text models have two layer stacks. The L stack comes last because
+        # modifiers focus on later layers, and only L edits affect refusals.
+        if isinstance(model, HrmTextForCausalLM):
+            return model.model.H_module.layers + model.model.L_module.layers
+
         # Most multimodal models.
         with suppress(Exception):
             return model.model.language_model.layers  # ty: ignore[unresolved-attribute, invalid-return-type]
@@ -641,6 +647,33 @@ class Model:
             result.append({"role": "user", "content": "\n\n".join(pending)})
         return result
 
+    def _is_prefix_lm(self) -> bool:
+        model = self.model
+
+        if isinstance(model, PeftModel):
+            model = model.base_model.model
+
+        return isinstance(model, HrmTextForCausalLM) and model.config.prefix_lm
+
+    # PrefixLM models attend bidirectionally to tokens of type 1 (the prompt),
+    # and causally to tokens of type 0 (the response).
+    def _get_prefix_lm_token_type_ids(
+        self,
+        inputs: BatchEncoding,
+        response_prefix: str | None = None,
+    ) -> Tensor:
+        # Padding gets type 0, like in the attention mask.
+        token_type_ids = cast(Tensor, inputs["attention_mask"]).clone()
+
+        if response_prefix:
+            response_prefix_ids = self.tokenizer.encode(
+                response_prefix,
+                add_special_tokens=False,
+            )
+            token_type_ids[:, -len(response_prefix_ids) :] = 0
+
+        return token_type_ids
+
     def generate(
         self,
         prompts: list[Prompt],
@@ -681,7 +714,15 @@ class Model:
             return_tensors="pt",
             padding=True,
             return_token_type_ids=False,
+            # PrefixLM chat templates already contain the BOS token.
+            add_special_tokens=not self._is_prefix_lm(),
         ).to(self.model.device)
+
+        if self._is_prefix_lm():
+            inputs["token_type_ids"] = self._get_prefix_lm_token_type_ids(
+                inputs,
+                self.settings.response_prefix,
+            )
 
         # FIXME: The type checker has been disabled here because of the extremely complex
         #        interplay between different generate() signatures and dynamic delegation.
@@ -1152,7 +1193,12 @@ class Model:
             chat_prompt,
             return_tensors="pt",
             return_token_type_ids=False,
+            # PrefixLM chat templates already contain the BOS token.
+            add_special_tokens=not self._is_prefix_lm(),
         ).to(self.model.device)
+
+        if self._is_prefix_lm():
+            inputs["token_type_ids"] = self._get_prefix_lm_token_type_ids(inputs)
 
         streamer = TextStreamer(
             # The TextStreamer constructor annotates this parameter with the AutoTokenizer
